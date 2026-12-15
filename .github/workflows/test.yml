@@ -29,8 +29,12 @@ jobs:
       - name: Install stock and test-signed upgrades
         shell: powershell
         run: |
-          Add-Type -AssemblyName System.IO.Compression.FileSystem
-          $zip = [IO.Compression.ZipFile]::OpenRead((Resolve-Path input.msix))
-          [IO.Compression.ZipFileExtensions]::ExtractToFile($zip.GetEntry('Assets/Square150x150Logo.scale-200.png'), "$pwd\sample.png")
-          $zip.Dispose()
+          Add-Type -AssemblyName System.Drawing
+          $icon = New-Object Drawing.Bitmap 300,300
+          $graphics = [Drawing.Graphics]::FromImage($icon)
+          $graphics.Clear([Drawing.Color]::Teal)
+          $graphics.FillEllipse([Drawing.Brushes]::White, 60, 60, 180, 180)
+          $icon.Save("$pwd\sample.png", [Drawing.Imaging.ImageFormat]::Png)
+          $graphics.Dispose()
+          $icon.Dispose()
           ./scripts/smoke.ps1

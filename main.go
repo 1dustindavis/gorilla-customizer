@@ -104,7 +104,11 @@ func localIcon(path string) ([]byte, error) {
 		return nil, err
 	}
 	dst := image.NewNRGBA(image.Rect(0, 0, side, side))
-	draw.CatmullRom.Scale(dst, dst.Bounds(), src, src.Bounds(), draw.Src, nil)
+	if cfg.Width == side {
+		draw.Draw(dst, dst.Bounds(), src, src.Bounds().Min, draw.Src)
+	} else {
+		draw.CatmullRom.Scale(dst, dst.Bounds(), src, src.Bounds(), draw.Src, nil)
+	}
 	return dst.Pix, nil
 }
 func run() error {

@@ -22,7 +22,7 @@ go build -o customizer.exe .
 ./customizer.exe verify --base input.msix --name "Example Center" --icon icon.png --revision 1 --output example.msix
 ```
 
-Local output is unsigned. Use a unique fourth version component for each distinct package. Production allocates revisions automatically. The local verifier checks the pinned input digest and compares the package payload with the expected changes. It skips the block map, content types, signature and code integrity catalog. Check signatures separately with Windows. For a hosted build use the exact 300×300 pixel input from the preview, since the browser and Go resize differently.
+Local output is unsigned. Use a unique fourth version component for each distinct package. Production allocates revisions automatically. The local verifier checks the pinned input digest and compares the package payload with the expected changes. It skips the block map, content types, signature and code integrity catalog. Check signatures separately with Windows. For a hosted build, click **Save preview PNG** before submitting and use that image to verify the result. The browser and Go can resize the original differently.
 
 ## Development
 
@@ -32,5 +32,7 @@ node --test web/worker.test.mjs
 ```
 
 Use Node 24. Set `TEST_MSIX` to the official package path to include the release comparison. Windows CI also runs the installed app with a disposable certificate. Only run the installation test in a throwaway VM.
+
+Licensed under [Apache 2.0](LICENSE), like Gorilla.
 
 See [Hosting](HOSTING.md) for access policies, secrets and release updates.

@@ -188,6 +188,9 @@
           <canvas id="preview" width="300" height="300"></canvas
           ><span id="label">App Catalog</span>
         </div>
+        <a id="normalized" hidden class="secondary" download="icon.png"
+          >Save preview PNG</a
+        >
         <small
           >This package replaces the installed Gorilla app. A later official
           update can restore the default branding.</small
@@ -201,6 +204,7 @@
     <section id="list"></section>
     <section id="grants"></section>
     <p id="policy">
+      GitHub runners process your name and artwork. Avoid confidential branding.
       Pending requests expire after 7 days. Downloads expire after 24 hours.
       Unless you save your branding, we delete the artwork and name after a
       successful build. Approval fingerprints remain until revoked.
@@ -225,6 +229,7 @@
     function reset() {
       preview.clearRect(0, 0, 300, 300);
       pixels = "";
+      el("normalized").hidden = true;
       el("label").textContent = "App Catalog";
     }
     el("name").oninput = (e) =>
@@ -232,6 +237,7 @@
     el("icon").onchange = async (e) => {
       const file = e.target.files[0];
       pixels = "";
+      el("normalized").hidden = true;
       preview.clearRect(0, 0, 300, 300);
       if (!file) return;
       try {
@@ -259,6 +265,8 @@
         for (let i = 0; i < data.length; i += 8192)
           raw += String.fromCharCode(...data.subarray(i, i + 8192));
         pixels = btoa(raw);
+        el("normalized").href = preview.canvas.toDataURL("image/png");
+        el("normalized").hidden = false;
         show("");
       } catch {
         show("Choose a square PNG between 256 and 2048 pixels, up to 2 MB.");
