@@ -1,0 +1,73 @@
+name: Customize
+on:
+  workflow_dispatch:
+    inputs:
+      request_id:
+        description: Opaque job ID
+        type: string
+        required: true
+permissions: {}
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    timeout-minutes: 25
+    environment: production
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c
+        with:
+          go-version-file: go.mod
+          cache: false
+      - run: ./scripts/base.ps1
+      - name: Claim approved request
+        id: claim
+        env:
+          REQUEST_ID: ${{ inputs.request_id }}
+          RUNNER_ORIGIN: ${{ secrets.RUNNER_ORIGIN }}
+          RUNNER_TOKEN: ${{ secrets.RUNNER_TOKEN }}
+          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+          APPROVAL_KEY: ${{ secrets.APPROVAL_KEY }}
+        run: ./customizer.exe claim
+      - name: Repackage and compare all payload files
+        run: ./customizer.exe customize
+      - uses: Azure/login@7ddb5af1ef8758cf1353cf3b42f940aee27ba21c
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - name: Check approval is still active
+        env: &runner
+          REQUEST_ID: ${{ inputs.request_id }}
+          RUNNER_ORIGIN: ${{ secrets.RUNNER_ORIGIN }}
+          RUNNER_TOKEN: ${{ secrets.RUNNER_TOKEN }}
+          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+        run: ./customizer.exe check
+      - name: Sign the verified package
+        uses: Azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82
+        with:
+          endpoint: ${{ secrets.ARTIFACT_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ secrets.ARTIFACT_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ secrets.ARTIFACT_SIGNING_PROFILE }}
+          files: ${{ github.workspace }}\output.msix
+          file-digest: SHA256
+          timestamp-digest: SHA256
+      - name: Verify signed package
+        run: |
+          ./scripts/signature.ps1 output.msix
+          ./customizer.exe verify
+      - name: Return package to private storage
+        env: *runner
+        run: ./customizer.exe upload
+      - if: failure() && steps.claim.outcome == 'success'
+        env: *runner
+        run: ./customizer.exe fail
+      - if: always()
+        run: Remove-Item brand.json,output.msix -Force -ErrorAction SilentlyContinue; exit 0

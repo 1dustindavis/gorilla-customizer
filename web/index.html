@@ -1,0 +1,645 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Gorilla Customizer</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      background: #f5f6f3;
+      color: #152c28;
+      font: 16px/1.5 system-ui;
+      margin: 0;
+    }
+    main,
+    header {
+      max-width: 970px;
+      margin: auto;
+      padding: 24px;
+    }
+    header,
+    .row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      flex-wrap: wrap;
+    }
+    header {
+      border-bottom: 1px solid #d7deda;
+    }
+    strong {
+      font-size: 18px;
+    }
+    h1 {
+      font-size: clamp(28px, 5vw, 40px);
+      letter-spacing: -0.045em;
+      margin: 10px 0 24px;
+    }
+    h2 {
+      font-size: 21px;
+      letter-spacing: -0.02em;
+    }
+    p,
+    small,
+    summary {
+      color: #526760;
+    }
+    summary {
+      cursor: pointer;
+      font-weight: 600;
+    }
+    #policy {
+      grid-column: 1 / -1;
+      border-top: 1px solid #d7deda;
+      padding-top: 14px;
+    }
+    form,
+    article {
+      background: white;
+      border: 1px solid #d7deda;
+      border-radius: 16px;
+      padding: 24px;
+      margin-bottom: 16px;
+    }
+    form:not([hidden]) {
+      display: grid;
+      grid-template-columns: 1.35fr 1fr;
+      gap: 28px;
+    }
+    label {
+      display: block;
+      font-weight: 550;
+      margin-bottom: 18px;
+    }
+    input:not([type="checkbox"]) {
+      display: block;
+      width: 100%;
+      border: 1px solid #bacac5;
+      border-radius: 8px;
+      padding: 11px;
+      font: inherit;
+      margin: 6px 0;
+    }
+    input[type="checkbox"] {
+      accent-color: #126953;
+    }
+    aside {
+      background: #edf3ef;
+      border-radius: 12px;
+      padding: 20px;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+    }
+    .preview {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      overflow-wrap: anywhere;
+    }
+    aside .preview {
+      background: white;
+      border-radius: 9px;
+      padding: 16px;
+      margin: 8px 0;
+    }
+    canvas {
+      height: 52px;
+      width: 52px;
+      flex-shrink: 0;
+    }
+    .review-art {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      margin-top: 12px;
+    }
+    .review-art canvas {
+      display: block;
+      width: 300px;
+      max-width: 100%;
+      height: auto;
+      background: white;
+      outline: 1px solid #ccd5d2;
+    }
+    .review-art canvas:last-child {
+      background: #202020;
+    }
+    button,
+    a {
+      border: 0;
+      border-radius: 8px;
+      background: #126953;
+      color: white;
+      padding: 11px 17px;
+      font: 600 15px system-ui;
+      text-decoration: none;
+      cursor: pointer;
+      display: inline-block;
+      margin: 4px 8px 4px 0;
+    }
+    button:hover,
+    a:hover {
+      background: #154c42;
+    }
+    .secondary {
+      background: #e7eeeb;
+      color: #19493e;
+    }
+    .secondary:hover {
+      background: #d6e6df;
+    }
+    #notice:not(:empty) {
+      background: #fff1cd;
+      border-radius: 8px;
+      padding: 12px;
+    }
+    article {
+      overflow-wrap: anywhere;
+    }
+    code {
+      font-size: 13px;
+    }
+    [hidden] {
+      display: none;
+    }
+    @media (max-width: 680px) {
+      form:not([hidden]) {
+        grid-template-columns: 1fr;
+        gap: 12px;
+      }
+      main,
+      header {
+        padding: 16px;
+      }
+    }
+  </style>
+  <header>
+    <strong>Gorilla Customizer</strong><small id="version"></small
+    ><button class="secondary" hidden id="logout">Sign out</button>
+  </header>
+  <main>
+    <h1 id="title">Customize App Catalog</h1>
+    <div id="notice" role="status"></div>
+    <p id="limits" hidden>
+      One pending request at a time. Up to 10 new reviews in seven days, 10
+      builds per UTC day and 100 per UTC month. Editing a pending request keeps
+      its original expiry and uses no extra review slot.
+    </p>
+    <form hidden id="request">
+      <div>
+        <label
+          >Application name<input
+            id="name"
+            placeholder="Acme Software Center"
+            required
+            minlength="3"
+            maxlength="50"
+        /></label>
+        <label
+          >Application icon<input
+            type="file"
+            id="icon"
+            accept="image/png"
+            required
+          />
+          <small>Square PNG, 256–2048 px, up to 2 MB</small></label
+        >
+        <label
+          ><input id="save" type="checkbox" aria-describedby="retention" />
+          Remember my branding for future releases</label
+        >
+        <small id="retention">
+          If you opt in, we keep your app name and icon after the build until
+          you delete the request or an admin revokes approval. Otherwise we
+          delete the source copy after a successful build. The package contains
+          both and is available for 24 hours.
+        </small>
+        <div id="challenge"></div>
+        <p>
+          <button id="submit">Submit branding</button>
+          <button type="button" class="secondary" hidden id="cancel">
+            Cancel edit
+          </button>
+        </p>
+      </div>
+      <aside>
+        <small>Start menu preview</small>
+        <div class="preview">
+          <canvas id="preview" width="300" height="300"></canvas
+          ><span id="label">App Catalog</span>
+        </div>
+        <a id="normalized" hidden class="secondary" download="icon.png"
+          >Save preview PNG</a
+        >
+        <small
+          >This package replaces the installed Gorilla app. A later official
+          update can restore the default branding.</small
+        >
+      </aside>
+      <details id="policy">
+        <summary>What we store and for how long</summary>
+        <p>
+          <strong>Review.</strong> Your browser sends the app name and a 300×300
+          copy of the icon. The original PNG, filename and metadata stay on your
+          device. An admin sees your GitHub username and branding during review.
+          Approval clears the username from the request. Rejection deletes the
+          request. We use a keyed hash of your GitHub account ID for ownership.
+          A signed cookie keeps you signed in for eight hours. Sign out to clear
+          it sooner. Cloudflare Turnstile checks new submissions for bots.
+        </p>
+        <p>
+          <strong>Builds.</strong> Pending requests and requests that never
+          enter the queue expire 7 days after submission. If an unsaved build
+          fails, you can retry for 24 hours from when it entered the queue.
+          Saved requests stay available after a failed build.
+        </p>
+        <p>
+          <strong>Deletion.</strong> Delete removes the request, saved files and
+          download. We keep a fingerprint of the approved branding linked to
+          your account until an admin revokes it. We keep review and build
+          timestamps linked to your account for 31 days. Cleanup runs every 10
+          minutes, so stored copies can outlast access.
+        </p>
+        <p>
+          <strong>Build privacy.</strong> GitHub runners process the app name
+          and icon without your GitHub username. Job IDs, timing and status may
+          be public. Cloudflare, GitHub and Azure have separate log retention
+          settings. Avoid confidential artwork or names.
+        </p>
+      </details>
+    </form>
+    <div class="row">
+      <h2 id="heading">Your requests</h2>
+      <button class="secondary" id="refresh">Refresh</button>
+    </div>
+    <section id="list"></section>
+    <section id="grants"></section>
+  </main>
+  <script type="module">
+    const el = (id) => document.getElementById(id);
+    const form = el("request"),
+      preview = el("preview").getContext("2d");
+    const add = (parent, type, text = "") => {
+      const item = document.createElement(type);
+      item.textContent = text;
+      parent.append(item);
+      return item;
+    };
+    let pixels = "",
+      busy = false,
+      timer;
+    function show(message) {
+      el("notice").textContent = message;
+    }
+    let replacing;
+    function reset() {
+      form.reset();
+      replacing = undefined;
+      el("icon").required = true;
+      el("cancel").hidden = true;
+      el("submit").textContent = "Submit branding";
+      preview.clearRect(0, 0, 300, 300);
+      pixels = "";
+      el("normalized").hidden = true;
+      el("label").textContent = "App Catalog";
+    }
+    el("cancel").onclick = () => {
+      if (!busy) {
+        reset();
+        show("");
+      }
+    };
+    function editPending(row, brand, canvas) {
+      if (busy) return;
+      reset();
+      replacing = row.id;
+      el("icon").required = false;
+      el("name").value = el("label").textContent = brand.name;
+      el("save").checked = !!row.saved;
+      pixels = brand.pixels;
+      preview.drawImage(canvas, 0, 0);
+      el("normalized").href = preview.canvas.toDataURL("image/png");
+      el("normalized").hidden = false;
+      el("cancel").hidden = false;
+      el("submit").textContent = "Replace pending request";
+      show(
+        "Your current request stays in review until you submit the replacement.",
+      );
+      el("name").focus();
+      el("title").scrollIntoView();
+    }
+    el("name").oninput = (e) =>
+      (el("label").textContent = e.target.value || "App Catalog");
+    el("icon").onchange = async (e) => {
+      const file = e.target.files[0];
+      pixels = "";
+      el("normalized").hidden = true;
+      preview.clearRect(0, 0, 300, 300);
+      if (!file) return;
+      try {
+        if (file.size > 2097152) throw Error();
+        const header = new DataView(await file.slice(0, 24).arrayBuffer());
+        const size = header.getUint32(16);
+        if (
+          header.getUint32(0) !== 0x89504e47 ||
+          header.getUint32(4) !== 0x0d0a1a0a ||
+          size < 256 ||
+          size > 2048 ||
+          size !== header.getUint32(20)
+        )
+          throw Error();
+        const bitmap = await createImageBitmap(file);
+        if (file !== el("icon").files[0]) {
+          bitmap.close();
+          return;
+        }
+        preview.imageSmoothingQuality = "high";
+        preview.drawImage(bitmap, 0, 0, 300, 300);
+        bitmap.close();
+        const data = preview.getImageData(0, 0, 300, 300).data;
+        let raw = "";
+        for (let i = 0; i < data.length; i += 8192)
+          raw += String.fromCharCode(...data.subarray(i, i + 8192));
+        pixels = btoa(raw);
+        el("normalized").href = preview.canvas.toDataURL("image/png");
+        el("normalized").hidden = false;
+        show("");
+      } catch {
+        show("Choose a square PNG between 256 and 2048 pixels, up to 2 MB.");
+      }
+    };
+    let sitekey, scriptLoad;
+    async function challenge() {
+      if (!scriptLoad)
+        scriptLoad = new Promise((resolve, reject) => {
+          const script = document.createElement("script");
+          script.src =
+            "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
+          script.onload = resolve;
+          script.onerror = () => {
+            scriptLoad = null;
+            reject(Error("Could not load verification. Try again."));
+          };
+          document.head.append(script);
+        });
+      await scriptLoad;
+      return new Promise((resolve, reject) => {
+        const failed = () =>
+          reject(Error("Verification failed. Please submit again."));
+        window.turnstile.render("#challenge", {
+          sitekey,
+          action: "branding",
+          size: "flexible",
+          callback: resolve,
+          "error-callback": failed,
+          "timeout-callback": failed,
+          "expired-callback": failed,
+        });
+      });
+    }
+    async function api(path, body, fp = "") {
+      const res = await fetch(
+        path,
+        body
+          ? {
+              method: "POST",
+              headers: {
+                "X-Customizer": "1",
+                "X-Reviewed": fp,
+                "Content-Type": "application/json",
+              },
+              body: JSON.stringify(body),
+            }
+          : {},
+      );
+      if (res.status === 401) {
+        location.replace("/");
+        throw Error("Please sign in again.");
+      }
+      if (res.status === 428 && path === "/submit" && !body.token) {
+        try {
+          return await api(path, { ...body, token: await challenge() });
+        } finally {
+          if (el("challenge").childElementCount)
+            window.turnstile?.remove("#challenge");
+        }
+      }
+      if (res.status === 409 || res.status === 404)
+        throw Error(
+          "That request changed or expired. Refresh to see the latest version.",
+        );
+      if (res.status === 422)
+        throw Error(
+          "This branding is already approved. Cancel the edit and submit it separately.",
+        );
+      if (!res.ok)
+        throw Error(
+          res.status === 429
+            ? "Too many requests. Check your pending review and limits, then try again later."
+            : "Request failed. Refresh to check the latest status.",
+        );
+      return res.json();
+    }
+    async function work(fn) {
+      if (busy) return;
+      busy = true;
+      clearTimeout(timer);
+      show("");
+      try {
+        await fn();
+      } catch (err) {
+        show(err.message);
+      } finally {
+        busy = false;
+      }
+    }
+    form.onsubmit = (e) => {
+      e.preventDefault();
+      work(async () => {
+        if (!pixels) throw Error("Wait for an icon preview before submitting.");
+        const name = el("name").value.trim();
+        if (!/^[A-Za-z0-9][A-Za-z0-9 ._()-]{1,48}[A-Za-z0-9)]$/.test(name))
+          throw Error(
+            "Use 3–50 letters or numbers. Spaces, dots, underscores, parentheses and hyphens are allowed inside the name.",
+          );
+        const submitted = await api("/submit", {
+          name,
+          pixels,
+          save: el("save").checked,
+          replace: replacing,
+        });
+        reset();
+        await result(submitted);
+      });
+    };
+    async function result(data) {
+      await refresh();
+      if (data.replaced)
+        show("Pending request updated. No extra review slot used.");
+      if (data.limited)
+        show(
+          "Branding approved. Building is paused or a limit was reached. Try again later.",
+        );
+      if (data.reused)
+        show(
+          "You already have this build or one in progress. Your existing save preference hasn't changed.",
+        );
+    }
+    function action(parent, label, path, fp, warning) {
+      const b = add(parent, "button", label);
+      if (warning) b.className = "secondary";
+      b.onclick = () =>
+        work(async () => {
+          if (warning && !confirm(warning)) return;
+          await result(await api(path, {}, fp));
+        });
+    }
+    async function refresh() {
+      const { admin, version, rows, grants, sitekey: key } = await api("/list");
+      sitekey = key;
+      el("logout").hidden = admin;
+      el("limits").hidden = admin;
+      el("version").textContent = "Gorilla " + version;
+      form.hidden = admin;
+      if (admin) {
+        el("title").textContent = "Review branding";
+        el("heading").textContent = "Pending requests";
+      }
+      const list = el("list");
+      list.replaceChildren();
+      if (!rows.length)
+        add(
+          list,
+          "p",
+          admin ? "No pending requests." : "Your requests will appear here.",
+        );
+      for (const row of rows) {
+        const card = add(list, "article"),
+          base = "/" + row.id + "/";
+        const details = add(card, "div");
+        let fp;
+        if (admin || row.saved || row.state !== "done") {
+          try {
+            const b = await api(base + "preview");
+            const bytes = Uint8ClampedArray.from(atob(b.pixels), (c) =>
+              c.charCodeAt(0),
+            );
+            const image = new ImageData(bytes, 300, 300);
+            const art = admin ? add(details, "div") : details;
+            art.className = admin ? "review-art" : "preview";
+            function draw(background) {
+              const canvas = add(art, "canvas");
+              canvas.width = canvas.height = 300;
+              canvas.setAttribute("aria-label", background);
+              canvas.getContext("2d").putImageData(image, 0, 0);
+              return canvas;
+            }
+            const canvas = draw(admin ? "Icon on light background" : "Icon");
+            if (admin) draw("Icon on dark background");
+            add(details, "strong", b.name);
+            if (!admin && row.state === "pending") {
+              const edit = add(card, "button", "Edit pending request");
+              edit.onclick = () => editPending(row, b, canvas);
+            }
+            fp = b.fingerprint;
+          } catch {
+            details.textContent = "Preview unavailable. Refresh to try again.";
+          }
+        }
+        add(
+          card,
+          "p",
+          [
+            row.login ? "@" + row.login : null,
+            new Date(row.created * 1000).toLocaleString(),
+            row.state,
+            row.saved ? "Saved" : "",
+            row.version ? row.version + "." + row.revision : "",
+          ]
+            .filter(Boolean)
+            .join(" · "),
+        );
+        if (admin) {
+          if (fp) {
+            add(card, "small", "Approval ID " + fp.slice(0, 16));
+            add(card, "br");
+            action(card, "Approve and build", base + "approve", fp);
+          }
+          action(
+            card,
+            "Reject",
+            base + "reject",
+            fp,
+            fp
+              ? "Reject and delete this submission?"
+              : "The preview is unavailable. Reject and delete this submission anyway?",
+          );
+        } else {
+          if (row.download_until > Date.now() / 1000)
+            add(card, "a", "Download MSIX").href = base + "download";
+          if (
+            ["failed", "ready"].includes(row.state) ||
+            (row.saved &&
+              row.state === "done" &&
+              !(
+                row.version === version &&
+                row.download_until > Date.now() / 1000
+              ))
+          )
+            action(
+              card,
+              "Build " + version,
+              base + "build",
+              null,
+              row.download_until > Date.now() / 1000
+                ? "Replace this download with a new build?"
+                : null,
+            );
+          action(
+            card,
+            "Delete",
+            base + "delete",
+            null,
+            "Delete this request, saved artwork and download?",
+          );
+        }
+      }
+      const area = el("grants");
+      area.replaceChildren();
+      if (admin && grants.length) {
+        add(area, "h2", "Approvals");
+        for (const grant of grants) {
+          const item = add(area, "article");
+          add(
+            item,
+            "code",
+            grant.fingerprint.slice(0, 16) +
+              " · " +
+              new Date(grant.approved * 1000).toLocaleString() +
+              " ",
+          );
+          action(
+            item,
+            "Revoke",
+            "/revoke/" + grant.fingerprint,
+            null,
+            "Revoke approval and remove matching saved requests and downloads?",
+          );
+        }
+      }
+      if (rows.some((r) => ["building", "queued"].includes(r.state)))
+        timer = setTimeout(() => work(refresh), 15000);
+    }
+    el("logout").onclick = () =>
+      work(async () => {
+        await api("/logout", {});
+        location.replace("/");
+      });
+    el("refresh").onclick = () => work(refresh);
+    work(refresh);
+  </script>
+</html>

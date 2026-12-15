@@ -1,0 +1,498 @@
+import { createHash, createHmac } from "node:crypto";
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { registerHooks } from "node:module";
+import { DatabaseSync } from "node:sqlite";
+
+registerHooks({
+  load(url, ctx, next) {
+    if (url.endsWith(".html") || url.endsWith(".json"))
+      return {
+        format: "module",
+        shortCircuit: true,
+        source:
+          "export default " +
+          (url.endsWith(".html")
+            ? JSON.stringify(readFileSync(new URL(url), "utf8"))
+            : readFileSync(new URL(url), "utf8")),
+      };
+    return next(url, ctx);
+  },
+});
+const { default: worker, sweep } = await import("./worker.js");
+
+function mock(t) {
+  const db = new DatabaseSync(":memory:");
+  db.exec(readFileSync(new URL("./schema.sql", import.meta.url), "utf8"));
+  const files = new Map();
+  const shared = {
+    OWNER_KEY: "o".repeat(32),
+    DB: {
+      prepare(q) {
+        const stmt = db.prepare(q);
+        const build = (params) => ({
+          bind: (...p) => build(p),
+          first: () => stmt.get(...params),
+          all: () => ({ results: stmt.all(...params) }),
+          run: () => ({ meta: stmt.run(...params) }),
+        });
+        return build([]);
+      },
+    },
+    FILES: {
+      async put(k, v, opts) {
+        if (opts && files.has(k)) return null;
+        files.set(k, typeof v === "string" ? v : await new Response(v).text());
+        return true;
+      },
+      get(k) {
+        return files.has(k)
+          ? { body: files.get(k), json: () => JSON.parse(files.get(k)) }
+          : null;
+      },
+      delete(keys) {
+        for (const k of [keys].flat()) files.delete(k);
+      },
+    },
+  };
+  const admin = {
+    ...shared,
+    ROLE: "admin",
+    ADMIN_EMAIL: "admin@example.test",
+    APPROVAL_KEY: "a".repeat(32),
+  };
+  const user = {
+    ...shared,
+    ROLE: "user",
+    RUNNER_TOKEN: "t".repeat(32),
+    PUBLIC_ORIGIN: "https://test",
+    OAUTH_CLIENT_ID: "test",
+    OAUTH_CLIENT_SECRET: "secret",
+    SESSION_KEY: "s".repeat(32),
+    BURST: { limit: () => ({ success: true }) },
+    TURNSTILE_SECRET: "test",
+  };
+  const jobs = [];
+  const profile = {
+    id: 42,
+    login: "member",
+    type: "User",
+    created_at: "2015-01-01T00:00:00Z",
+  };
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    if (url === "https://github.com/login/oauth/access_token") {
+      const challenge = createHash("sha256")
+        .update(options.body.get("code_verifier"))
+        .digest("base64url");
+      return Response.json({
+        access_token: challenge === profile.challenge ? "fake" : null,
+      });
+    }
+    if (url === "https://api.github.com/user") return Response.json(profile);
+    if (url.endsWith("/siteverify")) {
+      const token = options.body.get("response");
+      return Response.json({
+        success: token !== "invalid",
+        hostname: token === "wrong" ? "bad" : "test",
+        action: token === "other" ? "other" : "branding",
+      });
+    }
+    if (!url.endsWith("/dispatches")) throw Error("unexpected URL");
+    jobs.push(JSON.parse(options.body));
+    return new Response(null, { status: 204 });
+  });
+  function session(id) {
+    const hmac = (key, v) => createHmac("sha256", key).update(v).digest("hex");
+    const data =
+      hmac(user.OWNER_KEY, "github:" + id) +
+      ".member." +
+      (Math.floor(Date.now() / 1000) + 300);
+    return "__Host-session=" + data + "." + hmac(user.SESSION_KEY, data);
+  }
+  function call(path, body, email = 42, options = {}) {
+    const headers = {
+      "Content-Type": "application/json",
+      Cookie: typeof email === "number" ? session(email) : "",
+      "X-Customizer": "1",
+      Origin: "https://test",
+      ...options,
+    };
+    const data = typeof body === "string" ? body : JSON.stringify(body);
+    if (data) headers["Content-Length"] = Buffer.byteLength(data);
+    return worker.fetch(
+      new Request("https://test/" + path, {
+        headers,
+        method: data ? "POST" : "GET",
+        body: data,
+      }),
+      email === admin.ADMIN_EMAIL ? admin : user,
+      email ? { access: { getIdentity: () => ({ email }) } } : {},
+    );
+  }
+  return { call, files, db, user, admin, jobs, profile };
+}
+const input = {
+  token: "ok",
+  name: "Example Center",
+  pixels: Buffer.alloc(360000, 255).toString("base64"),
+  save: true,
+};
+test("private approval, one-time claim, authenticated download, expiry, rebuild and revocation", async (t) => {
+  const { call, files, db, user, admin, jobs } = mock(t);
+  const review = (p, b, h) => call(p, b, admin.ADMIN_EMAIL, h);
+  const runner = (action, body = "") =>
+    call(
+      "runner/" + jobs.at(-1).inputs.request_id + "/" + action,
+      body || "x",
+      null,
+      { Authorization: "Bearer " + user.RUNNER_TOKEN },
+    );
+  const other = 43;
+  assert.equal((await call("list", undefined, null)).status, 401);
+  assert.equal(
+    (await call("submit", input, undefined, { Origin: "https://elsewhere" }))
+      .status,
+    403,
+  );
+  assert.equal((await call("submit", { ...input, pixels: "123" })).status, 400);
+  assert.equal((await call("submit", { ...input, name: "<x>" })).status, 400);
+  const { id } = await (await call("submit", input)).json();
+  assert.equal(jobs.length, 0);
+  assert.equal((await call(id + "/preview", undefined, other)).status, 404);
+  assert.equal((await call(id + "/approve", {})).status, 403);
+  const preview = await (await review(id + "/preview")).json();
+  assert.equal((await review(id + "/approve", {})).status, 409);
+  const headers = { "X-Reviewed": preview.fingerprint };
+  assert.equal((await review(id + "/approve", {}, headers)).status, 200);
+  assert.deepEqual(Object.keys(jobs[0].inputs), ["request_id"]);
+  assert.equal(
+    (await call("runner/" + jobs[0].inputs.request_id + "/claim", {})).status,
+    403,
+  );
+  const claim = await (await runner("claim")).json();
+  assert.equal(claim.login, undefined);
+  assert.equal(
+    claim.proof,
+    "0cbf0f8219dba030648537e15e7a7a0a12bc0a92ffc3895793b7f608c1e45b56",
+  );
+  assert.equal(claim.revision, 1);
+  assert.equal(claim.pixels, input.pixels);
+  assert.equal((await runner("claim")).status, 409);
+  assert.equal((await runner("check")).status, 200);
+  assert.equal((await runner("upload", "package")).status, 200);
+  assert.equal((await call(id + "/download", undefined, other)).status, 404);
+  assert.equal(await (await call(id + "/download")).text(), "package");
+  assert.equal((await (await call(id + "/build", {})).json()).reused, true);
+  assert.equal(
+    (await (await call("submit", { ...input, token: null })).json()).id,
+    id,
+  );
+  assert.equal(jobs.length, 1);
+  db.exec(
+    "UPDATE requests SET download_until=1,started=1; DELETE FROM usage WHERE kind='build'",
+  );
+  await sweep(user);
+  assert.equal(files.size, 1);
+  assert.equal((await call(id + "/build", {})).status, 200);
+  assert.equal((await (await runner("claim")).json()).revision, 2);
+  await runner("fail");
+  db.exec("DELETE FROM usage WHERE kind='build'");
+  const duplicate = await (
+    await call("submit", { ...input, save: false })
+  ).json();
+  assert.equal(jobs.length, 3);
+  await runner("claim");
+  await runner("upload", "package");
+  assert.ok(!files.has("brands/" + duplicate.id));
+  await call("submit", input, other);
+  await call("submit", { ...input, name: "Different Name" });
+  assert.equal(jobs.length, 3);
+  assert.equal((await review("revoke/" + preview.fingerprint, {})).status, 200);
+  assert.equal((await call(id + "/preview")).status, 404);
+  assert.equal(db.prepare("SELECT count(*) AS n FROM approvals").get().n, 0);
+  db.exec("UPDATE requests SET expires=1");
+  await sweep(user);
+  assert.equal(files.size, 0);
+});
+test("cannot substitute branding after review", async (t) => {
+  const { call, admin, files } = mock(t);
+  const { id } = await (await call("submit", input)).json();
+  const { fingerprint } = await (await call(id + "/preview")).json();
+  files.set(
+    "brands/" + id,
+    JSON.stringify({ ...input, name: "Different App" }),
+  );
+  assert.equal(
+    (
+      await call(id + "/approve", {}, admin.ADMIN_EMAIL, {
+        "X-Reviewed": fingerprint,
+      })
+    ).status,
+    409,
+  );
+  assert.equal((await call(id + "/reject", {}, admin.ADMIN_EMAIL)).status, 200);
+  assert.equal(files.size, 0);
+});
+
+test("OAuth binds the callback to the browser, enforces age and signs a host-only session", async (t) => {
+  const { call, profile } = mock(t);
+  const login = await call("login", undefined, null);
+  const query = new URL(login.headers.get("Location")).searchParams;
+  assert.equal(query.get("scope"), "");
+  assert.equal(query.get("code_challenge_method"), "S256");
+  profile.challenge = query.get("code_challenge");
+  const flow = { Cookie: login.headers.get("Set-Cookie").split(";")[0] };
+  assert.equal(
+    (await call("callback?code=x&state=bad", undefined, null, flow)).status,
+    403,
+  );
+  const finish = () =>
+    call("callback?code=x&state=" + query.get("state"), undefined, null, flow);
+  profile.created_at = new Date().toISOString();
+  assert.equal((await finish()).headers.get("Location"), "/?error=age");
+  profile.created_at = "2014-01-01";
+  const session = (await finish()).headers
+    .getSetCookie()
+    .find((c) => c.startsWith("__Host-session="));
+  assert.match(session, /Secure; HttpOnly; SameSite=Lax/);
+  const Cookie = session.split(";")[0];
+  assert.equal((await call("list", undefined, null, { Cookie })).status, 200);
+  assert.equal(
+    (
+      await call("list", undefined, null, {
+        Cookie: Cookie.replace("member", "fake"),
+      })
+    ).status,
+    401,
+  );
+  assert.match(
+    (await call("logout", {}, null, { Cookie })).headers.get("Set-Cookie"),
+    /Max-Age=0/,
+  );
+});
+test("verification and rolling review quota apply before storage and survive deletion", async (t) => {
+  const { call, db, files, user } = mock(t);
+  for (const token of [null, "wrong", "invalid", "other"])
+    assert.equal(
+      (await call("submit", { ...input, token })).status,
+      token ? 403 : 428,
+    );
+  assert.equal(files.size, 0);
+  for (let i = 0; i < 10; i++) {
+    const { id } = await (await call("submit", input)).json();
+    assert.equal((await call("submit", input)).status, 429);
+    await call(id + "/delete", {});
+  }
+  assert.equal((await call("submit", input)).status, 429);
+  db.exec("UPDATE usage SET at=1");
+  await sweep(user);
+  assert.equal((await call("submit", input)).status, 200);
+  user.BURST.limit = () => ({ success: false });
+  assert.equal((await call("login")).status, 429);
+});
+test("one global slot, two concurrent approvals, pause and per-account limits", async (t) => {
+  const { call, db, admin, jobs, user } = mock(t);
+  const budget = db
+    .prepare("SELECT daily,monthly FROM budget WHERE id=1")
+    .get();
+  assert.equal(budget.daily, 250);
+  assert.equal(budget.monthly, 1000);
+  db.exec("UPDATE budget SET monthly=1");
+  const prepare = async (id) => {
+    const r = await (await call("submit", input, id)).json();
+    const fp = (
+      await (await call(r.id + "/preview", undefined, admin.ADMIN_EMAIL)).json()
+    ).fingerprint;
+    return () =>
+      call(r.id + "/approve", {}, admin.ADMIN_EMAIL, { "X-Reviewed": fp });
+  };
+  const a = await prepare(42),
+    b = await prepare(43);
+  await Promise.all([a(), b()]);
+  assert.equal(jobs.length, 1);
+  const row = db.prepare("SELECT * FROM requests WHERE state='ready'").get();
+  assert.equal(row.login, null);
+  const account =
+    db.prepare("SELECT id FROM requests ORDER BY rowid").get().id === row.id
+      ? 42
+      : 43;
+  const build = async () => (await call(row.id + "/build", {}, account)).json();
+  db.exec("UPDATE budget SET enabled=0,monthly=1000");
+  assert.equal((await build()).limited, true);
+  const claim = await call(
+    "runner/" + jobs[0].inputs.request_id + "/claim",
+    "x",
+    null,
+    { Authorization: "Bearer " + user.RUNNER_TOKEN },
+  );
+  assert.equal(claim.status, 503);
+  db.exec("UPDATE budget SET enabled=1,daily=1");
+  assert.equal((await build()).limited, true);
+  db.exec("UPDATE budget SET daily=250");
+  const time = Date.UTC(2026, 11, 15, 12) / 1000;
+  t.mock.method(Date, "now", () => time * 1000);
+  const add = db.prepare("INSERT INTO usage VALUES (?,'build',?)");
+  for (let i = 0; i < 10; i++) add.run(row.owner, time - 120);
+  assert.equal((await build()).limited, true);
+  db.exec("DELETE FROM usage");
+  for (let i = 0; i < 100; i++) add.run(row.owner, time - 86400);
+  assert.equal((await build()).limited, true);
+  assert.equal(db.prepare("SELECT last FROM revisions").get().last, 1);
+  db.exec("DELETE FROM usage");
+  for (let i = 0; i < 9; i++) add.run(row.owner, time - 120);
+  for (let i = 0; i < 90; i++) add.run(row.owner, time - 86400);
+  await build();
+  assert.equal(jobs.length, 2);
+});
+
+test("a replacement preserves the review slot and invalidates the old preview", async (t) => {
+  const { call, db, files, admin, jobs } = mock(t);
+  const { id } = await (await call("submit", input)).json();
+  const old = db.prepare("SELECT * FROM requests").get();
+  const replacement = {
+    ...input,
+    replace: id,
+    name: "Revised Center",
+    save: false,
+    pixels: Buffer.alloc(360000, 88).toString("base64"),
+  };
+  assert.equal((await call("submit", replacement, 43)).status, 409);
+  assert.equal(
+    (await call("submit", { ...replacement, token: null })).status,
+    428,
+  );
+  assert.equal(files.size, 1);
+  const decisions = await Promise.all([
+    call("submit", replacement),
+    call("submit", replacement),
+  ]);
+  assert.deepEqual(decisions.map((r) => r.status).sort(), [200, 409]);
+  const current = db.prepare("SELECT * FROM requests").get();
+  assert.notEqual(current.id, id);
+  assert.equal(current.saved, 0);
+  assert.equal(current.created, old.created);
+  assert.equal(current.expires, old.expires);
+  assert.equal(db.prepare("SELECT count(*) FROM usage").get()["count(*)"], 1);
+  assert.deepEqual([...files.keys()], ["brands/" + current.id]);
+  const review = (key, fp) =>
+    call(key + "/approve", {}, admin.ADMIN_EMAIL, { "X-Reviewed": fp });
+  assert.equal((await review(id, old.fingerprint)).status, 404);
+  assert.equal((await review(current.id, old.fingerprint)).status, 409);
+  assert.equal(jobs.length, 0);
+  const preview = await (
+    await call(current.id + "/preview", undefined, admin.ADMIN_EMAIL)
+  ).json();
+  assert.equal(preview.name, replacement.name);
+  assert.equal(preview.pixels, replacement.pixels);
+  assert.equal((await review(current.id, preview.fingerprint)).status, 200);
+  assert.equal(jobs.length, 1);
+  assert.equal(
+    (await call("submit", { ...input, replace: current.id })).status,
+    409,
+  );
+});
+
+test("a failed review cannot leave a reusable approval after rejection", async (t) => {
+  const { db, call, admin, jobs } = mock(t);
+  const { id } = await (await call("submit", input)).json();
+  const { fingerprint } = await (
+    await call(id + "/preview", undefined, admin.ADMIN_EMAIL)
+  ).json();
+  db.exec(`CREATE TRIGGER interrupt BEFORE UPDATE OF state ON requests WHEN NEW.state='ready'
+BEGIN SELECT RAISE(ABORT,'interrupted'); END;`);
+  assert.equal(
+    (
+      await call(id + "/approve", {}, admin.ADMIN_EMAIL, {
+        "X-Reviewed": fingerprint,
+      })
+    ).status,
+    500,
+  );
+  assert.equal(db.prepare("SELECT 1 FROM approvals").get(), undefined);
+  assert.equal((await call(id + "/reject", {}, admin.ADMIN_EMAIL)).status, 200);
+  assert.equal((await call("submit", { ...input, token: null })).status, 428);
+  assert.equal(jobs.length, 0);
+});
+
+test("revocation cuts off every matching request even when R2 deletion fails", async (t) => {
+  const { db, call, admin, user, jobs, files } = mock(t);
+  const { id } = await (await call("submit", input)).json();
+  const { fingerprint } = await (
+    await call(id + "/preview", undefined, admin.ADMIN_EMAIL)
+  ).json();
+  const runner = (action) =>
+    call("runner/" + jobs.at(-1).inputs.request_id + "/" + action, "x", null, {
+      Authorization: "Bearer " + user.RUNNER_TOKEN,
+    });
+  assert.equal(
+    (
+      await call(id + "/approve", {}, admin.ADMIN_EMAIL, {
+        "X-Reviewed": fingerprint,
+      })
+    ).status,
+    200,
+  );
+  await runner("claim");
+  await runner("fail");
+  db.exec("DELETE FROM usage WHERE kind='build'");
+  const second = await (await call("submit", { ...input, save: false })).json();
+  assert.notEqual(id, second.id);
+  await runner("claim");
+  const remove = user.FILES.delete;
+  user.FILES.delete = () => {
+    throw Error("Unavailable");
+  };
+  await runner("upload");
+  assert.ok(files.has("brands/" + second.id));
+  assert.equal((await call(second.id + "/preview")).status, 404);
+  assert.equal((await call(second.id + "/download")).status, 200);
+  assert.equal(
+    (await call("revoke/" + fingerprint, {}, admin.ADMIN_EMAIL)).status,
+    200,
+  );
+  assert.equal((await call(second.id + "/download")).status, 404);
+  assert.equal((await call(id + "/preview")).status, 404);
+  assert.equal(db.prepare("SELECT 1 FROM requests").get(), undefined);
+  assert.ok(files.size > 0);
+  user.FILES.delete = remove;
+  db.exec("UPDATE cleanup SET due=0");
+  await sweep(user);
+  assert.equal(files.size, 0);
+  assert.equal(db.prepare("SELECT 1 FROM cleanup").get(), undefined);
+});
+
+test("interrupted uploads stay private and are collected without losing published artwork", async (t) => {
+  const { db, user, files, call } = mock(t);
+  const put = user.FILES.put;
+  user.FILES.put = async (...args) => {
+    await put(...args);
+    throw Error("Lost response");
+  };
+  assert.equal((await call("submit", input)).status, 500);
+  assert.equal(db.prepare("SELECT 1 FROM requests").get(), undefined);
+  user.FILES.put = put;
+  const { id } = await (await call("submit", input)).json();
+  db.exec(`CREATE TRIGGER interrupt BEFORE UPDATE OF id ON requests
+BEGIN SELECT RAISE(ABORT,'interrupted'); END;`);
+  const replacement = { ...input, name: "Updated", replace: id };
+  assert.equal((await call("submit", replacement)).status, 500);
+  assert.equal(files.size, 3);
+  db.exec("DROP TRIGGER interrupt; UPDATE cleanup SET due=0");
+  await sweep(user);
+  assert.deepEqual([...files.keys()], ["brands/" + id]);
+  const remove = user.FILES.delete;
+  user.FILES.delete = () => {
+    throw Error("Unavailable");
+  };
+  const next = await (await call("submit", replacement)).json();
+  assert.equal(files.size, 2);
+  user.FILES.delete = remove;
+  db.exec("UPDATE cleanup SET due=0");
+  await sweep(user);
+  assert.deepEqual([...files.keys()], ["brands/" + next.id]);
+  db.exec("UPDATE requests SET state='deleted',expires=0");
+  await sweep(user);
+  assert.equal(files.size, 0);
+  assert.equal(db.prepare("SELECT 1 FROM requests").get(), undefined);
+});
