@@ -279,7 +279,7 @@ test("verification and rolling review quota apply before storage and survive del
       token ? 403 : 428,
     );
   assert.equal(files.size, 0);
-  for (let i = 0; i < 2; i++) {
+  for (let i = 0; i < 10; i++) {
     const { id } = await (await call("submit", input)).json();
     assert.equal((await call("submit", input)).status, 429);
     await call(id + "/delete", {});
@@ -293,7 +293,9 @@ test("verification and rolling review quota apply before storage and survive del
 });
 test("one global slot, two concurrent approvals, pause and per-account limits", async (t) => {
   const { call, db, admin, jobs, user } = mock(t);
-  const budget = db.prepare("SELECT daily,monthly FROM budget WHERE id=1").get();
+  const budget = db
+    .prepare("SELECT daily,monthly FROM budget WHERE id=1")
+    .get();
   assert.equal(budget.daily, 250);
   assert.equal(budget.monthly, 1000);
   db.exec("UPDATE budget SET monthly=1");
@@ -331,13 +333,62 @@ test("one global slot, two concurrent approvals, pause and per-account limits", 
   const time = Date.UTC(2026, 11, 15, 12) / 1000;
   t.mock.method(Date, "now", () => time * 1000);
   const add = db.prepare("INSERT INTO usage VALUES (?,'build',?)");
-  for (let i = 0; i < 3; i++) add.run(row.owner, time - 120);
+  for (let i = 0; i < 10; i++) add.run(row.owner, time - 120);
   assert.equal((await build()).limited, true);
   db.exec("DELETE FROM usage");
-  for (let i = 0; i < 10; i++) add.run(row.owner, time - 86400);
+  for (let i = 0; i < 100; i++) add.run(row.owner, time - 86400);
   assert.equal((await build()).limited, true);
   assert.equal(db.prepare("SELECT last FROM revisions").get().last, 1);
   db.exec("DELETE FROM usage");
+  for (let i = 0; i < 9; i++) add.run(row.owner, time - 120);
+  for (let i = 0; i < 90; i++) add.run(row.owner, time - 86400);
   await build();
   assert.equal(jobs.length, 2);
+});
+
+test("a replacement preserves the review slot and invalidates the old preview", async (t) => {
+  const { call, db, files, admin, jobs } = mock(t);
+  const { id } = await (await call("submit", input)).json();
+  const old = db.prepare("SELECT * FROM requests").get();
+  const replacement = {
+    ...input,
+    replace: id,
+    name: "Revised Center",
+    save: false,
+    pixels: Buffer.alloc(360000, 88).toString("base64"),
+  };
+  assert.equal((await call("submit", replacement, 43)).status, 409);
+  assert.equal(
+    (await call("submit", { ...replacement, token: null })).status,
+    428,
+  );
+  assert.equal(files.size, 1);
+  const decisions = await Promise.all([
+    call("submit", replacement),
+    call("submit", replacement),
+  ]);
+  assert.deepEqual(decisions.map((r) => r.status).sort(), [200, 409]);
+  const current = db.prepare("SELECT * FROM requests").get();
+  assert.notEqual(current.id, id);
+  assert.equal(current.saved, 0);
+  assert.equal(current.created, old.created);
+  assert.equal(current.expires, old.expires);
+  assert.equal(db.prepare("SELECT count(*) FROM usage").get()["count(*)"], 1);
+  assert.deepEqual([...files.keys()], ["brands/" + current.id]);
+  const review = (key, fp) =>
+    call(key + "/approve", {}, admin.ADMIN_EMAIL, { "X-Reviewed": fp });
+  assert.equal((await review(id, old.fingerprint)).status, 404);
+  assert.equal((await review(current.id, old.fingerprint)).status, 409);
+  assert.equal(jobs.length, 0);
+  const preview = await (
+    await call(current.id + "/preview", undefined, admin.ADMIN_EMAIL)
+  ).json();
+  assert.equal(preview.name, replacement.name);
+  assert.equal(preview.pixels, replacement.pixels);
+  assert.equal((await review(current.id, preview.fingerprint)).status, 200);
+  assert.equal(jobs.length, 1);
+  assert.equal(
+    (await call("submit", { ...input, replace: current.id })).status,
+    409,
+  );
 });

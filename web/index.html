@@ -168,8 +168,9 @@
     <h1 id="title">Customize App Catalog</h1>
     <div id="notice" role="status"></div>
     <p id="limits" hidden>
-      One pending request at a time. Up to two new reviews in seven days and
-      three builds per day, with a maximum of ten per month.
+      One pending request at a time. Up to 10 new reviews in seven days, 10
+      builds per UTC day and 100 per UTC month. Editing a pending request keeps
+      its original expiry and uses no extra review slot.
     </p>
     <form hidden id="request">
       <div>
@@ -201,7 +202,12 @@
           both and is available for 24 hours.
         </small>
         <div id="challenge"></div>
-        <p><button>Submit branding</button></p>
+        <p>
+          <button id="submit">Submit branding</button>
+          <button type="button" class="secondary" hidden id="cancel">
+            Cancel edit
+          </button>
+        </p>
       </div>
       <aside>
         <small>Start menu preview</small>
@@ -272,11 +278,42 @@
     function show(message) {
       el("notice").textContent = message;
     }
+    let replacing;
     function reset() {
+      form.reset();
+      replacing = undefined;
+      el("icon").required = true;
+      el("cancel").hidden = true;
+      el("submit").textContent = "Submit branding";
       preview.clearRect(0, 0, 300, 300);
       pixels = "";
       el("normalized").hidden = true;
       el("label").textContent = "App Catalog";
+    }
+    el("cancel").onclick = () => {
+      if (!busy) {
+        reset();
+        show("");
+      }
+    };
+    function editPending(row, brand, canvas) {
+      if (busy) return;
+      reset();
+      replacing = row.id;
+      el("icon").required = false;
+      el("name").value = el("label").textContent = brand.name;
+      el("save").checked = !!row.saved;
+      pixels = brand.pixels;
+      preview.drawImage(canvas, 0, 0);
+      el("normalized").href = preview.canvas.toDataURL("image/png");
+      el("normalized").hidden = false;
+      el("cancel").hidden = false;
+      el("submit").textContent = "Replace pending request";
+      show(
+        "Your current request stays in review until you submit the replacement.",
+      );
+      el("name").focus();
+      el("title").scrollIntoView();
     }
     el("name").oninput = (e) =>
       (el("label").textContent = e.target.value || "App Catalog");
@@ -374,6 +411,14 @@
             window.turnstile?.remove("#challenge");
         }
       }
+      if (res.status === 409 || res.status === 404)
+        throw Error(
+          "That request changed or expired. Refresh to see the latest version.",
+        );
+      if (res.status === 422)
+        throw Error(
+          "This branding is already approved. Cancel the edit and submit it separately.",
+        );
       if (!res.ok)
         throw Error(
           res.status === 429
@@ -408,14 +453,16 @@
           name,
           pixels,
           save: el("save").checked,
+          replace: replacing,
         });
-        form.reset();
         reset();
         await result(submitted);
       });
     };
     async function result(data) {
       await refresh();
+      if (data.replaced)
+        show("Pending request updated. No extra review slot used.");
       if (data.limited)
         show(
           "Branding approved. Building is paused or a limit was reached. Try again later.",
@@ -469,6 +516,10 @@
           );
           canvas.getContext("2d").putImageData(new ImageData(bytes, 300), 0, 0);
           add(details, "strong", b.name);
+          if (!admin && row.state === "pending") {
+            const edit = add(card, "button", "Edit pending request");
+            edit.onclick = () => editPending(row, b, canvas);
+          }
         }
         add(
           card,

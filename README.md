@@ -10,7 +10,9 @@ Sign in with a GitHub account at least 30 days old, enter a name and pick a squa
 
 Cloudflare Turnstile checks new submissions. An administrator reviews new branding. Once approved, the same account can reuse that exact name and icon. Select **Remember my branding** to build future releases without uploading the icon again. Otherwise you’ll need to resubmit it. Different browsers can resize the same image slightly differently and trigger another review.
 
-Each new icon needs approval, even if the name stays the same. You can have one pending request and submit two new brands for review in any seven days. Deleting a request doesn’t reset the limit. You can start three builds per UTC day and ten per UTC calendar month, at least a minute apart. Your account shares a service-wide budget with other users. If capacity runs out, you can retry approved branding later.
+Use **Edit pending request** to change the name or icon before review. Replacing it keeps your place in the queue and the original expiration date without using another review slot. Once approved, a different name or icon needs a new review.
+
+You can have one pending request and start 10 reviews in any seven days. Deleting a request doesn’t reset the limit. You can start 10 builds per UTC day and 100 per UTC calendar month, at least a minute apart. Your account shares a service-wide budget with other users. If capacity runs out, you can retry approved branding later.
 
 Submitting the same branding again while it’s building or available for download reuses that request and its original save preference.
 

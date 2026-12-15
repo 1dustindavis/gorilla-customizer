@@ -75,8 +75,8 @@ async function dispatch(env, row) {
     AND EXISTS(SELECT 1 FROM budget WHERE enabled=1
       AND (SELECT count(*) FROM usage WHERE kind='build' AND at>=?) < daily
       AND (SELECT count(*) FROM usage WHERE kind='build' AND at>=?) < monthly)
-    AND (SELECT count(*) FROM usage WHERE kind='build' AND owner=? AND at>=?)<3
     AND (SELECT count(*) FROM usage WHERE kind='build' AND owner=? AND at>=?)<10
+    AND (SELECT count(*) FROM usage WHERE kind='build' AND owner=? AND at>=?)<100
     AND NOT EXISTS(SELECT 1 FROM usage WHERE kind='build' AND owner=? AND at>?)`,
     job,
 
@@ -209,6 +209,38 @@ async function runner(req, env, path) {
   if (!row.saved) await env.FILES.delete("brands/" + row.id);
   return json(true);
 }
+// Use a fresh ID so a reviewer with an old tab cannot act on the new artwork.
+// Updating the pending row preserves its review slot, queue position and expiry.
+async function replacePending(env, owner, previous, fp, name, pixels, save) {
+  const pending = await sql(
+    env,
+    "SELECT 1 FROM requests WHERE id=? AND owner=? AND state='pending' AND expires>?",
+    previous,
+    owner,
+    now(),
+  ).first();
+  requireThat(pending, 409);
+  const id = uuid();
+  await env.FILES.put("brands/" + id, JSON.stringify({ name, pixels }));
+  const changed = await sql(
+    env,
+    `UPDATE requests SET id=?,fingerprint=?,saved=?
+     WHERE id=? AND owner=? AND state='pending' AND expires>?
+     AND NOT EXISTS(SELECT 1 FROM approvals WHERE fingerprint=requests.fingerprint)`,
+    id,
+    fp,
+    save === true ? 1 : 0,
+    previous,
+    owner,
+    now(),
+  ).run();
+  if (!changed.meta.changes) {
+    await env.FILES.delete("brands/" + id);
+    throw new Response("Request changed", { status: 409 });
+  }
+  await env.FILES.delete("brands/" + previous);
+  return json({ id, replaced: true });
+}
 async function submit(req, env, owner, login) {
   requireThat(
     req.headers.get("Content-Type")?.split(";")[0] === "application/json",
@@ -216,7 +248,7 @@ async function submit(req, env, owner, login) {
   );
   const size = Number(req.headers.get("Content-Length"));
   requireThat(size > 0 && size < 483000, 413);
-  const { name, pixels, save, token } = await req.json();
+  const { name, pixels, save, token, replace } = await req.json();
   const fp = await fingerprint(owner, { name, pixels });
   const approved = await sql(
     env,
@@ -224,6 +256,12 @@ async function submit(req, env, owner, login) {
     fp,
     owner,
   ).first();
+  if (replace !== undefined) {
+    requireThat(typeof replace === "string" && /^[a-f0-9-]{36}$/.test(replace));
+    requireThat(!approved, 422);
+    await checkChallenge(env, token);
+    return replacePending(env, owner, replace, fp, name, pixels, save);
+  }
   if (!approved) await checkChallenge(env, token);
   const existing = await sql(
     env,
@@ -244,7 +282,7 @@ async function submit(req, env, owner, login) {
     SELECT ?,?,?,?,?,?,?,? WHERE (SELECT count(*) FROM requests WHERE owner=?)<30
     AND (?='ready' OR (
       NOT EXISTS(SELECT 1 FROM requests WHERE owner=? AND state='pending' AND expires>?)
-      AND (SELECT count(*) FROM usage WHERE kind='review' AND owner=? AND at>?)<2))`,
+      AND (SELECT count(*) FROM usage WHERE kind='review' AND owner=? AND at>?)<10))`,
     id,
     owner,
     fp,
