@@ -47,6 +47,15 @@
     summary {
       color: #526760;
     }
+    summary {
+      cursor: pointer;
+      font-weight: 600;
+    }
+    #policy {
+      grid-column: 1 / -1;
+      border-top: 1px solid #d7deda;
+      padding-top: 14px;
+    }
     form,
     article {
       background: white;
@@ -177,10 +186,16 @@
           <small>Square PNG, 256–2048 px, up to 2 MB</small></label
         >
         <label
-          ><input id="save" type="checkbox" /> Remember my branding for future
+          ><input id="save" type="checkbox" aria-describedby="retention" /> Remember my branding for future
           releases</label
         >
-        <button>Submit for review</button>
+        <small id="retention">
+          If you opt in, we keep your app name and icon after the build until
+          you delete the request or an admin revokes approval. Otherwise we
+          delete the source copy after a successful build. The package contains
+          both and is available for 24 hours.
+        </small>
+        <p><button>Submit for review</button></p>
       </div>
       <aside>
         <small>Start menu preview</small>
@@ -196,6 +211,36 @@
           update can restore the default branding.</small
         >
       </aside>
+      <details id="policy">
+        <summary>What we store and for how long</summary>
+        <p>
+          <strong>Review.</strong> Your browser sends the app name and a 300×300
+          copy of the icon. The original PNG, filename and metadata stay on your
+          device. An admin can see your email and branding during review.
+          Approval clears the email from the request. Rejection deletes the
+          request. Cloudflare Access keeps your invitation email until an admin
+          removes it.
+        </p>
+        <p>
+          <strong>Builds.</strong> Pending requests and requests that never
+          enter the queue expire 7 days after submission. If an unsaved build
+          fails, you can retry for 24 hours from when it entered the queue.
+          Saved requests stay available after a failed build.
+        </p>
+        <p>
+          <strong>Deletion.</strong> Delete removes the request, saved files and
+          download. We keep a fingerprint of the approved branding linked to
+          your account until an admin revokes it. Build counts expire after
+          24 hours of inactivity. Cleanup runs every 10 minutes, so stored
+          copies can outlast access.
+        </p>
+        <p>
+          <strong>Build privacy.</strong> GitHub runners process the app name
+          and icon without your email. Job IDs, timing and status may be public.
+          Cloudflare, GitHub and Azure have separate log retention settings.
+          Avoid confidential artwork or names.
+        </p>
+      </details>
     </form>
     <div class="row">
       <h2 id="heading">Your requests</h2>
@@ -203,12 +248,6 @@
     </div>
     <section id="list"></section>
     <section id="grants"></section>
-    <p id="policy">
-      GitHub runners process your name and artwork. Avoid confidential branding.
-      Pending requests expire after 7 days. Downloads expire after 24 hours.
-      Unless you save your branding, we delete the artwork and name after a
-      successful build. Approval fingerprints remain until revoked.
-    </p>
   </main>
   <script type="module">
     const el = (id) => document.getElementById(id);

@@ -12,6 +12,27 @@ An administrator reviews new branding. Once approved, the same account can reuse
 
 Use **Refresh** to check progress. Download the signed package within 24 hours. Delete a request to remove its saved branding and download. The administrator can revoke the approval separately.
 
+## What we keep
+
+Your browser sends the app name and 300×300 icon pixels to Cloudflare. The original PNG, filename and metadata stay on your device. An admin can review your email, app name and icon. Only your signed-in account can download the package through the site.
+
+| Data | How long we keep it |
+|---|---|
+| Invited email address in Cloudflare Access | Until an admin removes it from the access list. |
+| Email on a pending request | Cleared on approval. Rejection or deletion removes the request. Previously approved submissions skip this step. |
+| Name, icon and request awaiting review or a place in the queue | 7 days from submission, even if you checked **Remember my branding**. |
+| Unsaved name and icon after queuing | Deleted from private storage once the package uploads successfully. If the build fails, they expire 24 hours after queuing. A retry restarts that clock. |
+| Saved name, icon and request details after queuing | Until you delete the request or an admin revokes approval, even if the build fails. |
+| Signed package containing the name and icon | Available for 24 hours from upload. Deletion, revocation or a rebuild can end access sooner. Unsaved request details expire with the download. |
+| Approval fingerprint, account ID derived from your email, approval proof and date | Until an admin revokes approval. This lets us recognize the same branding without keeping the artwork. |
+| Per-account build count and last attempt | Cleaned up after 24 hours without another counted build attempt. |
+
+**Delete** removes that request and its files. To forget the approval too, ask an admin to revoke it. Removing access alone leaves saved data in place. We can’t recall packages you’ve already downloaded.
+
+GitHub Actions receives a random job ID and retrieves the approved branding for the build. The runner sees the app name and pixels in plain text. We don’t send your email to the runner or publish the package as a GitHub artifact. Job IDs, times and status may be public. Avoid confidential branding.
+
+Expiration ends access first. [Scheduled cleanup](HOSTING.md#storage-and-cleanup) removes expired records and files separately. Provider logs and backups follow their own retention settings.
+
 ## Build locally
 
 Use Go 1.25 or later and a Windows SDK with MakeAppx on your PATH. Download the official x64 MSIX specified in [release.json](release.json).

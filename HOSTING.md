@@ -51,7 +51,23 @@ Before accepting submissions, try an invented brand. Check that the admin sees t
 ## Operations
 
 - Review requests on the admin hostname. Record the short approval ID privately if you’ll need to revoke it later. Revocation removes matching saved requests and downloads. It cannot recall downloaded files. To remove a user, revoke their approvals, remove their Access entry and revoke active sessions.
-- Pending submissions expire after seven days. Email is cleared on approval. The browser sends 300×300 RGBA pixels instead of the uploaded file. Unsaved branding is removed after successful upload or expires after a failed build. Saved branding stays until deletion or revocation. D1 retains pseudonymous approval fingerprints. Access and cloud provider logs can have separate retention policies.
 - The runner checks the approval HMAC over the account identifier, name and pixels. It sees the branding in plaintext. Job IDs, timing and status can be public. Masking the name is a fallback. Never submit confidential artwork.
 - Builds are limited to one per minute and ten per UTC day per account. An abandoned job fails after an hour. Retry from the site. A claimed job ID cannot be reused.
 - For each stable release review the official asset digest and update release.json in a PR. Check the Windows test, merge and redeploy both Workers. Keep the revisions table across deployments. Stop before revision 65536. Disable the production workflow and revoke Azure access to suspend signing.
+
+## Storage and cleanup
+
+See [What we keep](README.md#what-we-keep) for the user-facing timelines. Both Worker deployments share these stores.
+
+| Store | Contents and cleanup |
+|---|---|
+| D1 `requests` | Request and job IDs, account ID, branding fingerprint, pending email, save preference, state, version, revision and timestamps. Rebuilds update the same row. Queued or building jobs time out after an hour. The timeout marks them failed and leaves the existing retention deadline in place. |
+| R2 `brands/` | App name and normalized pixels keyed by request ID. Saved requests lose their expiry when queued. A blanket lifecycle rule here would delete saved branding. |
+| R2 `packages/` | Signed MSIX keyed by job ID. The two-day lifecycle rule is a backstop for orphaned files. The Worker checks the 24-hour download deadline on every request. |
+| D1 `approvals` | Account ID derived by HMAC from the lowercase email, branding fingerprint, HMAC proof and approval time. No automatic expiry. Revoke to remove the approval and matching requests. |
+| D1 `quota` | Account ID, UTC day, count and most recent counted attempt. Deleting a request leaves this counter intact. Cleanup removes it after 24 hours of inactivity. |
+| D1 `revisions` | Last allocated revision per Gorilla version. Keep indefinitely to prevent version reuse. Contains no account or branding data. |
+
+The user Worker runs cleanup every 10 minutes and processes up to 15 expired requests or downloads per run. Expired items become inaccessible through the site even if cleanup is delayed. Check scheduled runs for failures or a growing backlog.
+
+The production workflow removes the local branding file and MSIX at job end. Cloudflare Access logs, database recovery history, GitHub Actions logs and Azure signing records have separate retention settings. Check those settings before promising a deletion deadline. If you record approval IDs outside the service, manage those records separately.
