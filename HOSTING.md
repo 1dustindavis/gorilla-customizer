@@ -12,7 +12,7 @@ Deploy the same Worker twice. The user site handles submissions and downloads. T
    wrangler r2 bucket create gorilla-customizer
    ```
 
-2. Replace both database ID placeholders in the local copy. Set both repository names if hosting a fork. Initialize D1 once.
+2. Replace both database ID placeholders in the local copy. Set both repository names if hosting a fork. Set `PUBLIC_ORIGIN` to the user site’s HTTPS origin without a trailing slash. Create a managed Turnstile widget restricted to that hostname and set `TURNSTILE_SITE_KEY`. Use a dedicated rate limit namespace ID. Initialize a fresh D1 database. If you tested the earlier email-based prototype, use a new database and bucket and preserve the last revision per release. Existing approvals cannot be linked to GitHub accounts by email.
 
    ```sh
    wrangler d1 execute gorilla-customizer --config wrangler.local.jsonc --remote --file web/schema.sql
@@ -24,16 +24,35 @@ Deploy the same Worker twice. The user site handles submissions and downloads. T
 
    | Secret | User | Admin | GitHub production |
    |---|:---:|:---:|:---:|
-   | OWNER_KEY | ✓ | ✓ | |
+   | OWNER_KEY | ✓ | | |
+   | SESSION_KEY | ✓ | | |
+   | OAUTH_CLIENT_ID | ✓ | | |
+   | OAUTH_CLIENT_SECRET | ✓ | | |
+   | TURNSTILE_SECRET | ✓ | | |
    | APPROVAL_KEY | | ✓ | ✓ |
    | ADMIN_EMAIL | | ✓ | |
    | RUNNER_TOKEN | ✓ | | ✓ |
    | DISPATCH_TOKEN | ✓ | ✓ | |
 
+   Register a dedicated GitHub OAuth app with the user origin and callback URL `https://<user-host>/callback`. Use its credentials only for sign-in. The Worker checks state, exchanges the code using PKCE and reads the GitHub profile. Rotate SESSION_KEY to invalidate all browser sessions.
+
    Use a fine-grained GitHub token scoped to this repository with Actions write for dispatch. Protect it like a deployment credential. Rotating OWNER_KEY changes account identifiers. Rotating APPROVAL_KEY invalidates existing proofs, so revoke old approvals before rotating.
 
-4. Configure Cloudflare Access for two custom hostnames before attaching them to the Workers. Allow specific invited emails on the user hostname and only the administrator on the admin hostname. Email one-time PIN works for both. Add a more specific Service Auth application for the user hostname’s `/runner/*` path allowing only a dedicated Access service token. Leave preview URLs, workers.dev and public bucket access disabled. Use direct Worker routes so the handler receives the Access identity.
+4. Keep the user site public for GitHub sign-in. Protect the separate admin hostname with Cloudflare Access restricted to ADMIN_EMAIL. Add an Access Service Auth application for the user hostname’s `/runner/*` path allowing only a dedicated Access service token. Leave preview URLs, workers.dev and public bucket access disabled. Use direct Worker routes so the handler receives the Access identity.
 5. Set an R2 lifecycle rule for `packages/` to delete abandoned uploads after two days. The app stops downloads after 24 hours and sweeps every ten minutes. Check your Cloudflare upload limit against the signed package size before each release.
+
+## Abuse controls
+
+The user Worker limits bursts across `/login`, `/callback` and `/submit` to 12 requests per IP per 10 seconds per Cloudflare location. For an additional filter before the Worker, set a WAF rate limiting rule on the user hostname and exact path `/submit` only. Start with 10 requests per IP per 10 seconds and block for 10 seconds. A new submission can use two requests. Keep challenges off the OAuth callback and runner endpoints. Leave zone-wide Bot Fight Mode off.
+
+Both sites share a D1 budget of 25 queued builds per UTC day and 100 per UTC calendar month. Set limits below the Azure capacity you want to reserve for this service. These count jobs when queued, including failures. They do not measure Azure billing or other repositories. In the D1 console, adjust the shared row as needed.
+
+```sql
+UPDATE budget SET daily=25, monthly=100 WHERE id=1;
+UPDATE budget SET enabled=0 WHERE id=1;
+```
+
+The second statement pauses dispatch, job claims and the final approval check before signing. Use `enabled=1` to resume. A job past its final check can still sign. For an emergency stop, disable the workflow, cancel active runs and revoke the Azure role.
 
 ## GitHub and Azure
 
@@ -46,13 +65,13 @@ In the production environment set the two shared secrets above and the following
 - `AZURE_CLIENT_ID`, `AZURE_TENANT_ID` and `AZURE_SUBSCRIPTION_ID` select the federated identity.
 - `ARTIFACT_SIGNING_ENDPOINT`, `ARTIFACT_SIGNING_ACCOUNT` and `ARTIFACT_SIGNING_PROFILE` select the signer.
 
-Before accepting submissions, try an invented brand. Check that the admin sees the expected pixels and email, a second account cannot download it, the installed package is correct and the Actions logs contain no branding. Repeat with an invalid input. Never enable production debug logging or publish the workspace as an artifact.
+Before accepting submissions, try an invented brand. Check that the admin sees the expected pixels and GitHub username, a second account cannot download it, the installed package is correct and the Actions logs contain no branding. Repeat with an invalid input. Never enable production debug logging or publish the workspace as an artifact.
 
 ## Operations
 
-- Review requests on the admin hostname. Record the short approval ID privately if you’ll need to revoke it later. Revocation removes matching saved requests and downloads. It cannot recall downloaded files. To remove a user, revoke their approvals, remove their Access entry and revoke active sessions.
+- Review requests on the admin hostname. Record the short approval ID privately if you’ll need to revoke it later. Revocation removes matching saved requests and downloads. It cannot recall downloaded files. Revocation does not block future review requests.
 - The runner checks the approval HMAC over the account identifier, name and pixels. It sees the branding in plaintext. Job IDs, timing and status can be public. Masking the name is a fallback. Never submit confidential artwork.
-- Builds are limited to one per minute and ten per UTC day per account. An abandoned job fails after an hour. Retry from the site. A claimed job ID cannot be reused.
+- See the [account limits](README.md#request-a-build). An abandoned job fails after an hour. Retry from the site. A claimed job ID cannot be reused.
 - For each stable release review the official asset digest and update release.json in a PR. Check the Windows test, merge and redeploy both Workers. Keep the revisions table across deployments. Stop before revision 65536. Disable the production workflow and revoke Azure access to suspend signing.
 
 ## Storage and cleanup
@@ -61,12 +80,12 @@ See [What we keep](README.md#what-we-keep) for the user-facing timelines. Both W
 
 | Store | Contents and cleanup |
 |---|---|
-| D1 `requests` | Request and job IDs, account ID, branding fingerprint, pending email, save preference, state, version, revision and timestamps. Rebuilds update the same row. Queued or building jobs time out after an hour. The timeout marks them failed and leaves the existing retention deadline in place. |
+| D1 `requests` | Request and job IDs, account ID, branding fingerprint, pending GitHub username, save preference, state, version, revision and timestamps. Rebuilds update the same row. Queued or building jobs time out after an hour. The timeout marks them failed and leaves the existing retention deadline in place. |
 | R2 `brands/` | App name and normalized pixels keyed by request ID. Saved requests lose their expiry when queued. A blanket lifecycle rule here would delete saved branding. |
 | R2 `packages/` | Signed MSIX keyed by job ID. The two-day lifecycle rule is a backstop for orphaned files. The Worker checks the 24-hour download deadline on every request. |
-| D1 `approvals` | Account ID derived by HMAC from the lowercase email, branding fingerprint, HMAC proof and approval time. No automatic expiry. Revoke to remove the approval and matching requests. |
-| D1 `quota` | Account ID, UTC day, count and most recent counted attempt. Deleting a request leaves this counter intact. Cleanup removes it after 24 hours of inactivity. |
-| D1 `revisions` | Last allocated revision per Gorilla version. Keep indefinitely to prevent version reuse. Contains no account or branding data. |
+| D1 `approvals` | Account ID derived by HMAC from the numeric GitHub ID, branding fingerprint, HMAC proof and approval time. No automatic expiry. Revoke to remove the approval and matching requests. |
+| D1 `usage` | Hashed account ID, event type and time. Deleting a request leaves usage intact. Cleanup removes events after 31 days. |
+| D1 `revisions` and `budget` | Last allocated revision per Gorilla version and global limits. Keep indefinitely to prevent version reuse. Contains no account or branding data. |
 
 The user Worker runs cleanup every 10 minutes and processes up to 15 expired requests or downloads per run. Expired items become inaccessible through the site even if cleanup is delayed. Check scheduled runs for failures or a growing backlog.
 

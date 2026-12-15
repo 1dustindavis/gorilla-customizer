@@ -1,3 +1,4 @@
+import { identity, oauth, checkChallenge } from "./auth.js";
 import page from "./index.html";
 import release from "../release.json";
 
@@ -39,6 +40,7 @@ export async function fingerprint(owner, { name, pixels }) {
       pixels.length === 480000,
   );
   const prefix = encoder.encode("v1:" + owner + ":" + name + ":");
+  requireThat(/^[A-Za-z0-9+\/]+$/.test(pixels));
   const data = new Uint8Array(prefix.length + 360000);
   data.set(prefix);
   const raw = atob(pixels);
@@ -57,42 +59,45 @@ async function brand(env, row) {
 async function dispatch(env, row) {
   const job = uuid(),
     time = now();
-  const allowed = await sql(
-    env,
-    `INSERT INTO quota VALUES (?,?,1,?)
-    ON CONFLICT(owner) DO UPDATE SET day=excluded.day,started=excluded.started,
-    builds=CASE WHEN day=excluded.day THEN builds+1 ELSE 1 END
-    WHERE started<=excluded.started-60 AND (day<>excluded.day OR builds<10)
-    RETURNING builds`,
-    row.owner,
-    Math.floor(time / day),
-    time,
-  ).first();
-  requireThat(allowed, 429);
-  // Gaps are fine. A previously allocated full package name must never be reused.
-  const rev = await sql(
-    env,
-    `INSERT INTO revisions VALUES (?,1)
-    ON CONFLICT(version) DO UPDATE SET last=last+1 WHERE last<65535 RETURNING last`,
-    release.version,
-  ).first();
-  requireThat(rev, 503);
+  const today = time - (time % day);
+  const date = new Date(time * 1000);
+  const month = Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), 1) / 1000;
+  // D1 serializes this write. The trigger records usage and assigns a revision
+  // only when the same statement admits the job.
   const result = await sql(
     env,
-    `UPDATE requests SET job=?,revision=?,version=?,state='queued',started=?,email=NULL,
+    `UPDATE requests SET job=?,version=?,state='queued',started=?,login=NULL,
     expires=CASE WHEN saved=1 THEN NULL ELSE ? END,download_until=NULL
     WHERE id=? AND state=? AND (expires IS NULL OR expires>?)
-    AND EXISTS(SELECT 1 FROM approvals WHERE fingerprint=requests.fingerprint AND owner=requests.owner)`,
+    AND EXISTS(SELECT 1 FROM approvals WHERE fingerprint=requests.fingerprint AND owner=requests.owner)
+    AND NOT EXISTS(SELECT 1 FROM requests r WHERE r.fingerprint=requests.fingerprint AND r.version=?
+      AND (r.state IN ('queued','building') OR r.download_until>?))
+    AND EXISTS(SELECT 1 FROM budget WHERE enabled=1
+      AND (SELECT count(*) FROM usage WHERE kind='build' AND at>=?) < daily
+      AND (SELECT count(*) FROM usage WHERE kind='build' AND at>=?) < monthly)
+    AND (SELECT count(*) FROM usage WHERE kind='build' AND owner=? AND at>=?)<3
+    AND (SELECT count(*) FROM usage WHERE kind='build' AND owner=? AND at>=?)<10
+    AND NOT EXISTS(SELECT 1 FROM usage WHERE kind='build' AND owner=? AND at>?)`,
     job,
-    rev.last,
+
     release.version,
     time,
     time + day,
     row.id,
     row.state,
     time,
+    release.version,
+    time,
+    today,
+    month,
+    row.owner,
+    today,
+    row.owner,
+    month,
+    row.owner,
+    time - 60,
   ).run();
-  requireThat(result.meta.changes, 429);
+  if (!result.meta.changes) return false;
   try {
     const response = await fetch(
       "https://api.github.com/repos/" +
@@ -109,6 +114,7 @@ async function dispatch(env, row) {
       },
     );
     if (!response.ok) throw new Error();
+    return true;
   } catch {
     await sql(
       env,
@@ -121,7 +127,7 @@ async function dispatch(env, row) {
 async function remove(env, row) {
   await sql(
     env,
-    "UPDATE requests SET state='deleted',email=NULL,expires=0,download_until=NULL WHERE id=?",
+    "UPDATE requests SET state='deleted',login=NULL,expires=0,download_until=NULL WHERE id=?",
     row.id,
   ).run();
   await env.FILES.delete([
@@ -151,6 +157,11 @@ async function runner(req, env, path) {
     release.version,
   ).first();
   requireThat(row, 404);
+  if (action === "claim" || action === "check")
+    requireThat(
+      await sql(env, "SELECT 1 FROM budget WHERE enabled=1").first(),
+      503,
+    );
   if (action === "claim") {
     const data = await brand(env, row);
     const changed = await sql(
@@ -198,10 +209,14 @@ async function runner(req, env, path) {
   if (!row.saved) await env.FILES.delete("brands/" + row.id);
   return json(true);
 }
-async function submit(req, env, owner, email) {
+async function submit(req, env, owner, login) {
+  requireThat(
+    req.headers.get("Content-Type")?.split(";")[0] === "application/json",
+    415,
+  );
   const size = Number(req.headers.get("Content-Length"));
-  requireThat(size > 0 && size < 482000, 413);
-  const { name, pixels, save } = await req.json();
+  requireThat(size > 0 && size < 483000, 413);
+  const { name, pixels, save, token } = await req.json();
   const fp = await fingerprint(owner, { name, pixels });
   const approved = await sql(
     env,
@@ -209,25 +224,41 @@ async function submit(req, env, owner, email) {
     fp,
     owner,
   ).first();
+  if (!approved) await checkChallenge(env, token);
+  const existing = await sql(
+    env,
+    `SELECT id FROM requests WHERE owner=? AND fingerprint=? AND version=? AND
+    (state IN ('queued','building') OR download_until>?)`,
+    owner,
+    fp,
+    release.version,
+    now(),
+  ).first();
+  if (existing) return json({ id: existing.id, reused: true });
   const id = uuid(),
     time = now();
   const state = approved ? "ready" : "pending";
   const inserted = await sql(
     env,
-    `INSERT INTO requests(id,owner,fingerprint,email,saved,state,created,expires)
-    SELECT ?,?,?,?,?,?,?,? WHERE (SELECT count(*) FROM requests WHERE owner=? AND created>?)<10
-    AND (SELECT count(*) FROM requests WHERE owner=?)<30`,
+    `INSERT INTO requests(id,owner,fingerprint,login,saved,state,created,expires)
+    SELECT ?,?,?,?,?,?,?,? WHERE (SELECT count(*) FROM requests WHERE owner=?)<30
+    AND (?='ready' OR (
+      NOT EXISTS(SELECT 1 FROM requests WHERE owner=? AND state='pending' AND expires>?)
+      AND (SELECT count(*) FROM usage WHERE kind='review' AND owner=? AND at>?)<2))`,
     id,
     owner,
     fp,
-    approved ? null : email,
+    approved ? null : login,
     save === true ? 1 : 0,
     state,
     time,
     time + 7 * day,
     owner,
-    time - day,
+    state,
     owner,
+    time,
+    owner,
+    time - 7 * day,
   ).run();
   requireThat(inserted.meta.changes, 429);
   try {
@@ -236,30 +267,35 @@ async function submit(req, env, owner, email) {
     await sql(env, "DELETE FROM requests WHERE id=?", id).run();
     throw new Error();
   }
-  if (approved) {
-    try {
-      await dispatch(env, { id, state, owner });
-    } catch (err) {
-      if (err.status !== 429) throw err;
-    }
-  }
+  if (approved && !(await dispatch(env, { id, state, owner })))
+    return json({ id, limited: true });
   return json({ id });
+}
+function loginPage(error) {
+  const message =
+    error === "age"
+      ? "Your GitHub account must be at least 30 days old."
+      : error
+        ? "Sign-in failed. Please try again."
+        : "";
+  return `<!doctype html><html lang="en"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Gorilla Customizer</title>
+ <style>body{font:17px/1.55 system-ui;background:#f5f6f3;color:#152c28}main{max-width:32rem;margin:12vh auto;padding:2rem}a{background:#126953;padding:.8rem 1rem;display:inline-block;color:white;border-radius:8px;text-decoration:none}</style>
+ <main><strong>Gorilla Customizer</strong><h1>Customize App Catalog</h1>
+ <p>Choose a name and icon for Gorilla. An administrator reviews new branding before signing.</p>
+ <p>Sign in with a GitHub account at least 30 days old. We use your public profile to check account age and identify your requests.</p>
+ <p role="status">${message}</p><a href="/login">Sign in with GitHub</a></main></html>`;
 }
 async function route(req, env, ctx) {
   const { pathname: path, origin } = new URL(req.url);
   const admin = env.ROLE === "admin";
+  requireThat(
+    admin || (env.ROLE === "user" && origin === env.PUBLIC_ORIGIN),
+    403,
+  );
   if (path.startsWith("/runner/")) {
     requireThat(!admin, 403);
     return runner(req, env, path);
   }
-  const identity = await ctx.access?.getIdentity();
-  const email = identity?.email?.toLowerCase();
-  requireThat(
-    email &&
-      (admin ? email === env.ADMIN_EMAIL?.toLowerCase() : env.ROLE === "user"),
-    403,
-  );
-  const owner = await mac(env.OWNER_KEY, email);
   const post = req.method === "POST";
   requireThat(
     req.method === "GET" ||
@@ -268,6 +304,31 @@ async function route(req, env, ctx) {
         req.headers.get("X-Customizer") === "1"),
     403,
   );
+  let owner, login;
+  if (admin) {
+    const email = (await ctx.access?.getIdentity())?.email?.toLowerCase();
+    requireThat(email && email === env.ADMIN_EMAIL?.toLowerCase(), 403);
+  } else {
+    if (["/login", "/callback", "/submit"].includes(path)) {
+      const { success } = await env.BURST.limit({
+        key: req.headers.get("CF-Connecting-IP") || "unknown",
+      });
+      requireThat(success, 429);
+    }
+    if (
+      (!post && ["/login", "/callback"].includes(path)) ||
+      (post && path === "/logout")
+    )
+      return oauth(req, env);
+    const account = await identity(req, env);
+    if (!account && path === "/" && !post)
+      return new Response(
+        loginPage(new URL(req.url).searchParams.get("error")),
+        { headers: { "Content-Type": "text/html;charset=utf-8" } },
+      );
+    requireThat(account, 401);
+    ({ owner, login } = account);
+  }
   if (path === "/" && !post)
     return new Response(page, {
       headers: { "Content-Type": "text/html;charset=utf-8" },
@@ -276,7 +337,7 @@ async function route(req, env, ctx) {
     const rows = admin
       ? await sql(
           env,
-          "SELECT id,email,created,saved,state FROM requests WHERE state='pending' AND expires>? ORDER BY created LIMIT 50",
+          "SELECT id,login,created,saved,state FROM requests WHERE state='pending' AND expires>? ORDER BY created LIMIT 50",
           now(),
         ).all()
       : await sql(
@@ -294,13 +355,14 @@ async function route(req, env, ctx) {
       : null;
     return json({
       admin,
+      sitekey: admin ? undefined : env.TURNSTILE_SITE_KEY,
       version: release.version,
       rows: rows.results,
       grants: grants?.results,
     });
   }
   if (!admin && post && path === "/submit")
-    return submit(req, env, owner, email);
+    return submit(req, env, owner, login);
   if (admin && post && /^\/revoke\/[a-f0-9]{64}$/.test(path)) {
     const fp = path.slice(8);
     await sql(env, "DELETE FROM approvals WHERE fingerprint=?", fp).run();
@@ -357,26 +419,29 @@ async function route(req, env, ctx) {
     ).run();
     const changed = await sql(
       env,
-      "UPDATE requests SET state='ready',email=NULL WHERE id=? AND state='pending'",
+      "UPDATE requests SET state='ready',login=NULL WHERE id=? AND state='pending'",
       id,
     ).run();
     requireThat(changed.meta.changes, 409);
-    await dispatch(env, { ...row, state: "ready" });
+    if (!(await dispatch(env, { ...row, state: "ready" })))
+      return json({ limited: true });
   } else if (
     !admin &&
     action === "build" &&
     (["failed", "ready"].includes(row.state) ||
       (row.saved && row.state === "done"))
   ) {
+    if (row.version === release.version && row.download_until > now())
+      return json({ reused: true });
     await brand(env, row);
-    await dispatch(env, row);
+    if (!(await dispatch(env, row))) return json({ limited: true });
     if (row.download_until) await env.FILES.delete("packages/" + row.job);
   } else requireThat(false, 403);
   return json(true);
 }
 export async function sweep(env) {
   const time = now();
-  await sql(env, "DELETE FROM quota WHERE started<?", time - day).run();
+  await sql(env, "DELETE FROM usage WHERE at<?", time - 31 * day).run();
   await sql(
     env,
     "UPDATE requests SET state='failed' WHERE state IN ('queued','building') AND started<=?",
@@ -416,7 +481,7 @@ export default {
     response.headers.set("Referrer-Policy", "no-referrer");
     response.headers.set(
       "Content-Security-Policy",
-      "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+      "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline' https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
     );
     return response;
   },

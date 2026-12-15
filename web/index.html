@@ -161,11 +161,16 @@
     }
   </style>
   <header>
-    <strong>Gorilla Customizer</strong><small id="version"></small>
+    <strong>Gorilla Customizer</strong><small id="version"></small
+    ><button class="secondary" hidden id="logout">Sign out</button>
   </header>
   <main>
     <h1 id="title">Customize App Catalog</h1>
     <div id="notice" role="status"></div>
+    <p id="limits" hidden>
+      One pending request at a time. Up to two new reviews in seven days and
+      three builds per day, with a maximum of ten per month.
+    </p>
     <form hidden id="request">
       <div>
         <label
@@ -186,8 +191,8 @@
           <small>Square PNG, 256–2048 px, up to 2 MB</small></label
         >
         <label
-          ><input id="save" type="checkbox" aria-describedby="retention" /> Remember my branding for future
-          releases</label
+          ><input id="save" type="checkbox" aria-describedby="retention" />
+          Remember my branding for future releases</label
         >
         <small id="retention">
           If you opt in, we keep your app name and icon after the build until
@@ -195,7 +200,8 @@
           delete the source copy after a successful build. The package contains
           both and is available for 24 hours.
         </small>
-        <p><button>Submit for review</button></p>
+        <div id="challenge"></div>
+        <p><button>Submit branding</button></p>
       </div>
       <aside>
         <small>Start menu preview</small>
@@ -216,10 +222,11 @@
         <p>
           <strong>Review.</strong> Your browser sends the app name and a 300×300
           copy of the icon. The original PNG, filename and metadata stay on your
-          device. An admin can see your email and branding during review.
-          Approval clears the email from the request. Rejection deletes the
-          request. Cloudflare Access keeps your invitation email until an admin
-          removes it.
+          device. An admin sees your GitHub username and branding during review.
+          Approval clears the username from the request. Rejection deletes the
+          request. We use a keyed hash of your GitHub account ID for ownership.
+          A signed cookie keeps you signed in for eight hours. Sign out to clear
+          it sooner. Cloudflare Turnstile checks new submissions for bots.
         </p>
         <p>
           <strong>Builds.</strong> Pending requests and requests that never
@@ -230,15 +237,15 @@
         <p>
           <strong>Deletion.</strong> Delete removes the request, saved files and
           download. We keep a fingerprint of the approved branding linked to
-          your account until an admin revokes it. Build counts expire after
-          24 hours of inactivity. Cleanup runs every 10 minutes, so stored
-          copies can outlast access.
+          your account until an admin revokes it. We keep review and build
+          timestamps linked to your account for 31 days. Cleanup runs every 10
+          minutes, so stored copies can outlast access.
         </p>
         <p>
           <strong>Build privacy.</strong> GitHub runners process the app name
-          and icon without your email. Job IDs, timing and status may be public.
-          Cloudflare, GitHub and Azure have separate log retention settings.
-          Avoid confidential artwork or names.
+          and icon without your GitHub username. Job IDs, timing and status may
+          be public. Cloudflare, GitHub and Azure have separate log retention
+          settings. Avoid confidential artwork or names.
         </p>
       </details>
     </form>
@@ -311,6 +318,35 @@
         show("Choose a square PNG between 256 and 2048 pixels, up to 2 MB.");
       }
     };
+    let sitekey, scriptLoad;
+    async function challenge() {
+      if (!scriptLoad)
+        scriptLoad = new Promise((resolve, reject) => {
+          const script = document.createElement("script");
+          script.src =
+            "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
+          script.onload = resolve;
+          script.onerror = () => {
+            scriptLoad = null;
+            reject(Error("Could not load verification. Try again."));
+          };
+          document.head.append(script);
+        });
+      await scriptLoad;
+      return new Promise((resolve, reject) => {
+        const failed = () =>
+          reject(Error("Verification failed. Please submit again."));
+        window.turnstile.render("#challenge", {
+          sitekey,
+          action: "branding",
+          size: "flexible",
+          callback: resolve,
+          "error-callback": failed,
+          "timeout-callback": failed,
+          "expired-callback": failed,
+        });
+      });
+    }
     async function api(path, body, fp = "") {
       const res = await fetch(
         path,
@@ -326,10 +362,22 @@
             }
           : {},
       );
+      if (res.status === 401) {
+        location.replace("/");
+        throw Error("Please sign in again.");
+      }
+      if (res.status === 428 && path === "/submit" && !body.token) {
+        try {
+          return await api(path, { ...body, token: await challenge() });
+        } finally {
+          if (el("challenge").childElementCount)
+            window.turnstile?.remove("#challenge");
+        }
+      }
       if (!res.ok)
         throw Error(
           res.status === 429
-            ? "Please wait a minute between builds. Daily and saved request limits also apply."
+            ? "Too many requests. Check your pending review and limits, then try again later."
             : "Request failed. Refresh to check the latest status.",
         );
       return res.json();
@@ -356,24 +404,41 @@
           throw Error(
             "Use 3–50 letters or numbers. Spaces, dots, underscores, parentheses and hyphens are allowed inside the name.",
           );
-        await api("/submit", { name, pixels, save: el("save").checked });
+        const submitted = await api("/submit", {
+          name,
+          pixels,
+          save: el("save").checked,
+        });
         form.reset();
         reset();
-        await refresh();
+        await result(submitted);
       });
     };
+    async function result(data) {
+      await refresh();
+      if (data.limited)
+        show(
+          "Branding approved. Building is paused or a limit was reached. Try again later.",
+        );
+      if (data.reused)
+        show(
+          "You already have this build or one in progress. Your existing save preference hasn't changed.",
+        );
+    }
     function action(parent, label, path, fp, warning) {
       const b = add(parent, "button", label);
       if (warning) b.className = "secondary";
       b.onclick = () =>
         work(async () => {
           if (warning && !confirm(warning)) return;
-          await api(path, {}, fp);
-          await refresh();
+          await result(await api(path, {}, fp));
         });
     }
     async function refresh() {
-      const { admin, version, rows, grants } = await api("/list");
+      const { admin, version, rows, grants, sitekey: key } = await api("/list");
+      sitekey = key;
+      el("logout").hidden = admin;
+      el("limits").hidden = admin;
       el("version").textContent = "Gorilla " + version;
       form.hidden = admin;
       if (admin) {
@@ -409,7 +474,7 @@
           card,
           "p",
           [
-            row.email,
+            row.login ? "@" + row.login : null,
             new Date(row.created * 1000).toLocaleString(),
             row.state,
             row.saved ? "Saved" : "",
@@ -434,7 +499,12 @@
             add(card, "a", "Download MSIX").href = base + "download";
           if (
             ["failed", "ready"].includes(row.state) ||
-            (row.saved && row.state === "done")
+            (row.saved &&
+              row.state === "done" &&
+              !(
+                row.version === version &&
+                row.download_until > Date.now() / 1000
+              ))
           )
             action(
               card,
@@ -480,6 +550,11 @@
       if (rows.some((r) => ["building", "queued"].includes(r.state)))
         timer = setTimeout(() => work(refresh), 15000);
     }
+    el("logout").onclick = () =>
+      work(async () => {
+        await api("/logout", {});
+        location.replace("/");
+      });
     el("refresh").onclick = () => work(refresh);
     work(refresh);
   </script>

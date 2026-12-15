@@ -1,3 +1,4 @@
+import { createHash, createHmac } from "node:crypto";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -21,7 +22,7 @@ registerHooks({
 });
 const { default: worker, sweep } = await import("./worker.js");
 
-export function mock() {
+function mock(t) {
   const db = new DatabaseSync(":memory:");
   db.exec(readFileSync(new URL("./schema.sql", import.meta.url), "utf8"));
   const files = new Map();
@@ -61,9 +62,62 @@ export function mock() {
     ADMIN_EMAIL: "admin@example.test",
     APPROVAL_KEY: "a".repeat(32),
   };
-  const user = { ...shared, ROLE: "user", RUNNER_TOKEN: "t".repeat(32) };
-  function call(path, body, email = "user@example.test", options = {}) {
-    const headers = { "X-Customizer": "1", Origin: "https://test", ...options };
+  const user = {
+    ...shared,
+    ROLE: "user",
+    RUNNER_TOKEN: "t".repeat(32),
+    PUBLIC_ORIGIN: "https://test",
+    OAUTH_CLIENT_ID: "test",
+    OAUTH_CLIENT_SECRET: "secret",
+    SESSION_KEY: "s".repeat(32),
+    BURST: { limit: () => ({ success: true }) },
+    TURNSTILE_SECRET: "test",
+  };
+  const jobs = [];
+  const profile = {
+    id: 42,
+    login: "member",
+    type: "User",
+    created_at: "2015-01-01T00:00:00Z",
+  };
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    if (url === "https://github.com/login/oauth/access_token") {
+      const challenge = createHash("sha256")
+        .update(options.body.get("code_verifier"))
+        .digest("base64url");
+      return Response.json({
+        access_token: challenge === profile.challenge ? "fake" : null,
+      });
+    }
+    if (url === "https://api.github.com/user") return Response.json(profile);
+    if (url.endsWith("/siteverify")) {
+      const token = options.body.get("response");
+      return Response.json({
+        success: token !== "invalid",
+        hostname: token === "wrong" ? "bad" : "test",
+        action: token === "other" ? "other" : "branding",
+      });
+    }
+    if (!url.endsWith("/dispatches")) throw Error("unexpected URL");
+    jobs.push(JSON.parse(options.body));
+    return new Response(null, { status: 204 });
+  });
+  function session(id) {
+    const hmac = (key, v) => createHmac("sha256", key).update(v).digest("hex");
+    const data =
+      hmac(user.OWNER_KEY, "github:" + id) +
+      ".member." +
+      (Math.floor(Date.now() / 1000) + 300);
+    return "__Host-session=" + data + "." + hmac(user.SESSION_KEY, data);
+  }
+  function call(path, body, email = 42, options = {}) {
+    const headers = {
+      "Content-Type": "application/json",
+      Cookie: typeof email === "number" ? session(email) : "",
+      "X-Customizer": "1",
+      Origin: "https://test",
+      ...options,
+    };
     const data = typeof body === "string" ? body : JSON.stringify(body);
     if (data) headers["Content-Length"] = Buffer.byteLength(data);
     return worker.fetch(
@@ -76,20 +130,16 @@ export function mock() {
       email ? { access: { getIdentity: () => ({ email }) } } : {},
     );
   }
-  return { call, files, db, user, admin };
+  return { call, files, db, user, admin, jobs, profile };
 }
 const input = {
+  token: "ok",
   name: "Example Center",
   pixels: Buffer.alloc(360000, 255).toString("base64"),
   save: true,
 };
 test("private approval, one-time claim, authenticated download, expiry, rebuild and revocation", async (t) => {
-  const { call, files, db, user, admin } = mock();
-  const jobs = [];
-  t.mock.method(globalThis, "fetch", async (_, options) => {
-    jobs.push(JSON.parse(options.body));
-    return new Response(null, { status: 204 });
-  });
+  const { call, files, db, user, admin, jobs } = mock(t);
   const review = (p, b, h) => call(p, b, admin.ADMIN_EMAIL, h);
   const runner = (action, body = "") =>
     call(
@@ -98,8 +148,8 @@ test("private approval, one-time claim, authenticated download, expiry, rebuild 
       null,
       { Authorization: "Bearer " + user.RUNNER_TOKEN },
     );
-  const other = "other@example.test";
-  assert.equal((await call("list", null, null)).status, 403);
+  const other = 43;
+  assert.equal((await call("list", undefined, null)).status, 401);
   assert.equal(
     (await call("submit", input, undefined, { Origin: "https://elsewhere" }))
       .status,
@@ -121,10 +171,10 @@ test("private approval, one-time claim, authenticated download, expiry, rebuild 
     403,
   );
   const claim = await (await runner("claim")).json();
-  assert.equal(claim.email, undefined);
+  assert.equal(claim.login, undefined);
   assert.equal(
     claim.proof,
-    "10465c6d8c19cfe59136b235fbbfee6d5303e967a2cd0263acacd2abbda64104",
+    "0cbf0f8219dba030648537e15e7a7a0a12bc0a92ffc3895793b7f608c1e45b56",
   );
   assert.equal(claim.revision, 1);
   assert.equal(claim.pixels, input.pixels);
@@ -133,14 +183,21 @@ test("private approval, one-time claim, authenticated download, expiry, rebuild 
   assert.equal((await runner("upload", "package")).status, 200);
   assert.equal((await call(id + "/download", undefined, other)).status, 404);
   assert.equal(await (await call(id + "/download")).text(), "package");
-  assert.equal((await call(id + "/build", {})).status, 429);
-  db.exec("UPDATE requests SET download_until=1,started=1; DELETE FROM quota");
+  assert.equal((await (await call(id + "/build", {})).json()).reused, true);
+  assert.equal(
+    (await (await call("submit", { ...input, token: null })).json()).id,
+    id,
+  );
+  assert.equal(jobs.length, 1);
+  db.exec(
+    "UPDATE requests SET download_until=1,started=1; DELETE FROM usage WHERE kind='build'",
+  );
   await sweep(user);
   assert.equal(files.size, 1);
   assert.equal((await call(id + "/build", {})).status, 200);
   assert.equal((await (await runner("claim")).json()).revision, 2);
   await runner("fail");
-  db.exec("DELETE FROM quota");
+  db.exec("DELETE FROM usage WHERE kind='build'");
   const duplicate = await (
     await call("submit", { ...input, save: false })
   ).json();
@@ -158,8 +215,8 @@ test("private approval, one-time claim, authenticated download, expiry, rebuild 
   await sweep(user);
   assert.equal(files.size, 0);
 });
-test("cannot substitute branding after review", async () => {
-  const { call, admin, files } = mock();
+test("cannot substitute branding after review", async (t) => {
+  const { call, admin, files } = mock(t);
   const { id } = await (await call("submit", input)).json();
   const { fingerprint } = await (await call(id + "/preview")).json();
   files.set(
@@ -176,4 +233,108 @@ test("cannot substitute branding after review", async () => {
   );
   assert.equal((await call(id + "/reject", {}, admin.ADMIN_EMAIL)).status, 200);
   assert.equal(files.size, 0);
+});
+
+test("OAuth binds the callback to the browser, enforces age and signs a host-only session", async (t) => {
+  const { call, profile } = mock(t);
+  const login = await call("login", undefined, null);
+  const query = new URL(login.headers.get("Location")).searchParams;
+  assert.equal(query.get("scope"), "");
+  assert.equal(query.get("code_challenge_method"), "S256");
+  profile.challenge = query.get("code_challenge");
+  const flow = { Cookie: login.headers.get("Set-Cookie").split(";")[0] };
+  assert.equal(
+    (await call("callback?code=x&state=bad", undefined, null, flow)).status,
+    403,
+  );
+  const finish = () =>
+    call("callback?code=x&state=" + query.get("state"), undefined, null, flow);
+  profile.created_at = new Date().toISOString();
+  assert.equal((await finish()).headers.get("Location"), "/?error=age");
+  profile.created_at = "2014-01-01";
+  const session = (await finish()).headers
+    .getSetCookie()
+    .find((c) => c.startsWith("__Host-session="));
+  assert.match(session, /Secure; HttpOnly; SameSite=Lax/);
+  const Cookie = session.split(";")[0];
+  assert.equal((await call("list", undefined, null, { Cookie })).status, 200);
+  assert.equal(
+    (
+      await call("list", undefined, null, {
+        Cookie: Cookie.replace("member", "fake"),
+      })
+    ).status,
+    401,
+  );
+  assert.match(
+    (await call("logout", {}, null, { Cookie })).headers.get("Set-Cookie"),
+    /Max-Age=0/,
+  );
+});
+test("verification and rolling review quota apply before storage and survive deletion", async (t) => {
+  const { call, db, files, user } = mock(t);
+  for (const token of [null, "wrong", "invalid", "other"])
+    assert.equal(
+      (await call("submit", { ...input, token })).status,
+      token ? 403 : 428,
+    );
+  assert.equal(files.size, 0);
+  for (let i = 0; i < 2; i++) {
+    const { id } = await (await call("submit", input)).json();
+    assert.equal((await call("submit", input)).status, 429);
+    await call(id + "/delete", {});
+  }
+  assert.equal((await call("submit", input)).status, 429);
+  db.exec("UPDATE usage SET at=1");
+  await sweep(user);
+  assert.equal((await call("submit", input)).status, 200);
+  user.BURST.limit = () => ({ success: false });
+  assert.equal((await call("login")).status, 429);
+});
+test("one global slot, two concurrent approvals, pause and per-account limits", async (t) => {
+  const { call, db, admin, jobs, user } = mock(t);
+  db.exec("UPDATE budget SET monthly=1");
+  const prepare = async (id) => {
+    const r = await (await call("submit", input, id)).json();
+    const fp = (
+      await (await call(r.id + "/preview", undefined, admin.ADMIN_EMAIL)).json()
+    ).fingerprint;
+    return () =>
+      call(r.id + "/approve", {}, admin.ADMIN_EMAIL, { "X-Reviewed": fp });
+  };
+  const a = await prepare(42),
+    b = await prepare(43);
+  await Promise.all([a(), b()]);
+  assert.equal(jobs.length, 1);
+  const row = db.prepare("SELECT * FROM requests WHERE state='ready'").get();
+  assert.equal(row.login, null);
+  const account =
+    db.prepare("SELECT id FROM requests ORDER BY rowid").get().id === row.id
+      ? 42
+      : 43;
+  const build = async () => (await call(row.id + "/build", {}, account)).json();
+  db.exec("UPDATE budget SET enabled=0,monthly=100");
+  assert.equal((await build()).limited, true);
+  const claim = await call(
+    "runner/" + jobs[0].inputs.request_id + "/claim",
+    "x",
+    null,
+    { Authorization: "Bearer " + user.RUNNER_TOKEN },
+  );
+  assert.equal(claim.status, 503);
+  db.exec("UPDATE budget SET enabled=1,daily=1");
+  assert.equal((await build()).limited, true);
+  db.exec("UPDATE budget SET daily=25");
+  const time = Date.UTC(2026, 11, 15, 12) / 1000;
+  t.mock.method(Date, "now", () => time * 1000);
+  const add = db.prepare("INSERT INTO usage VALUES (?,'build',?)");
+  for (let i = 0; i < 3; i++) add.run(row.owner, time - 120);
+  assert.equal((await build()).limited, true);
+  db.exec("DELETE FROM usage");
+  for (let i = 0; i < 10; i++) add.run(row.owner, time - 86400);
+  assert.equal((await build()).limited, true);
+  assert.equal(db.prepare("SELECT last FROM revisions").get().last, 1);
+  db.exec("DELETE FROM usage");
+  await build();
+  assert.equal(jobs.length, 2);
 });

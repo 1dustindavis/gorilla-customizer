@@ -101,7 +101,7 @@ func TestTampering(t *testing.T) {
 
 // Same vector as the Worker test, including the account and normalized pixels.
 func TestApproval(t *testing.T) {
-	c := Claim{Brand: sample(), Version: release.Version, Owner: "8bb21eb8e01f85f39df753f658d7cbd30f4ec81925a14db5654c75c0833eee17", Proof: "10465c6d8c19cfe59136b235fbbfee6d5303e967a2cd0263acacd2abbda64104"}
+	c := Claim{Brand: sample(), Version: release.Version, Owner: "3e67c8ecf034e08a52d039404f73b38e1109fcdada7732dda3fb9a59c1066658", Proof: "0cbf0f8219dba030648537e15e7a7a0a12bc0a92ffc3895793b7f608c1e45b56"}
 	c.Name = "Example Center"
 	key := strings.Repeat("a", 32)
 	if !c.approved(key) {
