@@ -57,6 +57,18 @@ async function brand(env, row) {
 async function dispatch(env, row) {
   const job = uuid(),
     time = now();
+  const allowed = await sql(
+    env,
+    `INSERT INTO quota VALUES (?,?,1,?)
+    ON CONFLICT(owner) DO UPDATE SET day=excluded.day,started=excluded.started,
+    builds=CASE WHEN day=excluded.day THEN builds+1 ELSE 1 END
+    WHERE started<=excluded.started-60 AND (day<>excluded.day OR builds<10)
+    RETURNING builds`,
+    row.owner,
+    Math.floor(time / day),
+    time,
+  ).first();
+  requireThat(allowed, 429);
   // Gaps are fine. A previously allocated full package name must never be reused.
   const rev = await sql(
     env,
@@ -70,8 +82,7 @@ async function dispatch(env, row) {
     `UPDATE requests SET job=?,revision=?,version=?,state='queued',started=?,email=NULL,
     expires=CASE WHEN saved=1 THEN NULL ELSE ? END,download_until=NULL
     WHERE id=? AND state=? AND (expires IS NULL OR expires>?)
-    AND EXISTS(SELECT 1 FROM approvals WHERE fingerprint=requests.fingerprint AND owner=requests.owner)
-    AND NOT EXISTS(SELECT 1 FROM requests r WHERE r.owner=requests.owner AND r.started>?)`,
+    AND EXISTS(SELECT 1 FROM approvals WHERE fingerprint=requests.fingerprint AND owner=requests.owner)`,
     job,
     rev.last,
     release.version,
@@ -80,7 +91,6 @@ async function dispatch(env, row) {
     row.id,
     row.state,
     time,
-    time - 60,
   ).run();
   requireThat(result.meta.changes, 429);
   try {
@@ -109,11 +119,16 @@ async function dispatch(env, row) {
   }
 }
 async function remove(env, row) {
-  await sql(env, "DELETE FROM requests WHERE id=?", row.id).run();
+  await sql(
+    env,
+    "UPDATE requests SET state='deleted',email=NULL,expires=0,download_until=NULL WHERE id=?",
+    row.id,
+  ).run();
   await env.FILES.delete([
     "brands/" + row.id,
     "packages/" + (row.job || row.id),
   ]);
+  await sql(env, "DELETE FROM requests WHERE id=?", row.id).run();
 }
 async function runner(req, env, path) {
   const route = path.match(
@@ -221,7 +236,13 @@ async function submit(req, env, owner, email) {
     await sql(env, "DELETE FROM requests WHERE id=?", id).run();
     throw new Error();
   }
-  if (approved) await dispatch(env, { id, state });
+  if (approved) {
+    try {
+      await dispatch(env, { id, state, owner });
+    } catch (err) {
+      if (err.status !== 429) throw err;
+    }
+  }
   return json({ id });
 }
 async function route(req, env, ctx) {
@@ -334,7 +355,13 @@ async function route(req, env, ctx) {
       row.fingerprint,
       now(),
     ).run();
-    await dispatch(env, row);
+    const changed = await sql(
+      env,
+      "UPDATE requests SET state='ready',email=NULL WHERE id=? AND state='pending'",
+      id,
+    ).run();
+    requireThat(changed.meta.changes, 409);
+    await dispatch(env, { ...row, state: "ready" });
   } else if (
     !admin &&
     action === "build" &&
@@ -349,6 +376,7 @@ async function route(req, env, ctx) {
 }
 export async function sweep(env) {
   const time = now();
+  await sql(env, "DELETE FROM quota WHERE started<?", time - day).run();
   await sql(
     env,
     "UPDATE requests SET state='failed' WHERE state IN ('queued','building') AND started<=?",

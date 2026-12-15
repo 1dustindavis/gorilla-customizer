@@ -1,5 +1,9 @@
 # Only for disposable hosted Windows runners. Never request Azure credentials.
 $ErrorActionPreference = 'Stop'
+$config = 'C:\ProgramData\gorilla\config.yaml'
+if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or (Test-Path $config) -or (Get-Service gorilla -ErrorAction SilentlyContinue)) {
+    throw 'Only run on a clean GitHub-hosted runner'
+}
 $subject = 'CN=Dustin Davis, O=Dustin Davis, L=Walnut Creek, S=ca, C=US'
 $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject $subject -CertStoreLocation Cert:\CurrentUser\My -KeyExportPolicy NonExportable
 $thumb = $cert.Thumbprint
@@ -8,6 +12,16 @@ try {
     Export-Certificate -Cert $cert -FilePath test.cer | Out-Null
     Import-Certificate -FilePath test.cer -CertStoreLocation Cert:\LocalMachine\TrustedPeople | Out-Null
     $base = Get-Content release.json -Raw | ConvertFrom-Json
+    New-Item -ItemType Directory -Path (Split-Path $config) -Force | Out-Null
+    @"
+url: http://127.0.0.1:54321/
+manifest: smoke
+catalogs:
+  - smoke
+app_data_path: C:/ProgramData/gorilla-customizer-test
+service_interval: 24h
+"@ | Set-Content $config -Encoding Ascii
+    $configHash = (Get-FileHash $config).Hash
     Add-AppxPackage -Path (Resolve-Path input.msix)
     foreach ($rev in 1,2) {
         $name = "Example Catalog $rev"
@@ -28,6 +42,8 @@ try {
         }
         if ($i -eq 30) { throw 'Start menu name not updated' }
         if (!(Test-Path "$env:LOCALAPPDATA\Microsoft\WindowsApps\gorilla.exe")) { throw 'Execution alias missing' }
+        if ((Get-FileHash $config).Hash -ne $configHash) { throw 'Configuration changed during upgrade' }
+        if ((Get-Service gorilla).Status -ne 'Running') { Start-Service gorilla }
         (Get-Service gorilla).WaitForStatus('Running',[TimeSpan]::FromSeconds(30))
         Start-Process explorer.exe "shell:AppsFolder\$id"
         for ($i=0; $i -lt 30; $i++) {
@@ -38,6 +54,7 @@ try {
     }
 } finally {
     Get-AppxPackage -Name $identity | Remove-AppxPackage -ErrorAction Continue
+    Remove-Item $config -ErrorAction Continue
     Remove-Item "Cert:\CurrentUser\My\$thumb" -DeleteKey
     Remove-Item "Cert:\LocalMachine\TrustedPeople\$thumb" -ErrorAction Continue
 }

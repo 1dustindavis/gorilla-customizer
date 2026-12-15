@@ -98,3 +98,22 @@ func TestTampering(t *testing.T) {
 		t.Fatal("changed executable accepted")
 	}
 }
+
+// Same vector as the Worker test, including the account and normalized pixels.
+func TestApproval(t *testing.T) {
+	c := Claim{Brand: sample(), Version: release.Version, Owner: "8bb21eb8e01f85f39df753f658d7cbd30f4ec81925a14db5654c75c0833eee17", Proof: "10465c6d8c19cfe59136b235fbbfee6d5303e967a2cd0263acacd2abbda64104"}
+	c.Name = "Example Center"
+	key := strings.Repeat("a", 32)
+	if !c.approved(key) {
+		t.Fatal("valid proof refused")
+	}
+	c.Name = "Changed Center"
+	if c.approved(key) {
+		t.Fatal("name substitution")
+	}
+	c.Name = "Example Center"
+	c.Pixels[0] = 0
+	if c.approved(key) {
+		t.Fatal("icon substitution")
+	}
+}

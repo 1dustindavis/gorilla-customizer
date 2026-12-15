@@ -22,3 +22,10 @@ CREATE TABLE IF NOT EXISTS requests (
 CREATE INDEX IF NOT EXISTS by_owner ON requests(owner,created);
 CREATE INDEX IF NOT EXISTS by_status ON requests(state,created);
 CREATE TABLE IF NOT EXISTS revisions(version TEXT PRIMARY KEY, last INTEGER NOT NULL);
+-- Preserve quotas across deletions, including repeated builds of a saved brand.
+CREATE TABLE IF NOT EXISTS quota (
+  owner TEXT PRIMARY KEY,
+  day INTEGER NOT NULL,
+  builds INTEGER NOT NULL,
+  started INTEGER NOT NULL
+);

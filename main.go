@@ -70,8 +70,12 @@ func rpc(action string, body io.Reader) error {
 	}
 	if action == "claim" {
 		var c Claim
-		if json.NewDecoder(io.LimitReader(resp.Body, 600000)).Decode(&c) != nil || !c.approved(os.Getenv("APPROVAL_KEY")) {
+		if json.NewDecoder(io.LimitReader(resp.Body, 600000)).Decode(&c) != nil || !names.MatchString(c.Name) || !c.approved(os.Getenv("APPROVAL_KEY")) {
 			return errors.New("unapproved")
+		}
+		// The validated alphabet excludes command escapes and line breaks.
+		if os.Getenv("GITHUB_ACTIONS") == "true" {
+			fmt.Println("::add-mask::" + c.Name)
 		}
 		raw, err := json.Marshal(c.Brand)
 		if err != nil {

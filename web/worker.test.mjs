@@ -122,6 +122,10 @@ test("private approval, one-time claim, authenticated download, expiry, rebuild 
   );
   const claim = await (await runner("claim")).json();
   assert.equal(claim.email, undefined);
+  assert.equal(
+    claim.proof,
+    "10465c6d8c19cfe59136b235fbbfee6d5303e967a2cd0263acacd2abbda64104",
+  );
   assert.equal(claim.revision, 1);
   assert.equal(claim.pixels, input.pixels);
   assert.equal((await runner("claim")).status, 409);
@@ -129,13 +133,14 @@ test("private approval, one-time claim, authenticated download, expiry, rebuild 
   assert.equal((await runner("upload", "package")).status, 200);
   assert.equal((await call(id + "/download", undefined, other)).status, 404);
   assert.equal(await (await call(id + "/download")).text(), "package");
-  db.exec("UPDATE requests SET download_until=1,started=1");
+  assert.equal((await call(id + "/build", {})).status, 429);
+  db.exec("UPDATE requests SET download_until=1,started=1; DELETE FROM quota");
   await sweep(user);
   assert.equal(files.size, 1);
   assert.equal((await call(id + "/build", {})).status, 200);
   assert.equal((await (await runner("claim")).json()).revision, 2);
   await runner("fail");
-  db.exec("UPDATE requests SET started=1");
+  db.exec("DELETE FROM quota");
   const duplicate = await (
     await call("submit", { ...input, save: false })
   ).json();
