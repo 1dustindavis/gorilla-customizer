@@ -10,7 +10,7 @@ permissions: {}
 jobs:
   build:
     if: github.ref == 'refs/heads/main'
-    runs-on: windows-2025
+    runs-on: windows-latest
     timeout-minutes: 25
     environment: production
     permissions:
