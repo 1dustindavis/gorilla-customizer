@@ -1,0 +1,38 @@
+{
+  "name": "gorilla-customizer",
+  "main": "web/worker.js",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "rules": [{ "type": "Text", "globs": ["**/*.html"], "fallthrough": true }],
+  "vars": { "ROLE": "user", "REPOSITORY": "1dustindavis/gorilla-customizer" },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "gorilla-customizer",
+      "database_id": "REPLACE_WITH_D1_ID",
+    },
+  ],
+  "r2_buckets": [{ "binding": "FILES", "bucket_name": "gorilla-customizer" }],
+  "triggers": { "crons": ["*/10 * * * *"] },
+  "env": {
+    "admin": {
+      "name": "gorilla-customizer-admin",
+      "vars": {
+        "ROLE": "admin",
+        "REPOSITORY": "1dustindavis/gorilla-customizer",
+      },
+      "d1_databases": [
+        {
+          "binding": "DB",
+          "database_name": "gorilla-customizer",
+          "database_id": "REPLACE_WITH_D1_ID",
+        },
+      ],
+      "r2_buckets": [
+        { "binding": "FILES", "bucket_name": "gorilla-customizer" },
+      ],
+      "triggers": { "crons": [] },
+    },
+  },
+}

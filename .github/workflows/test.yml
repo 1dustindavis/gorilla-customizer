@@ -1,0 +1,36 @@
+name: Test
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  tests:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24
+      - run: node --test web/worker.test.mjs
+      - run: ./scripts/base.ps1
+      - run: go test ./...
+        env:
+          TEST_MSIX: input.msix
+      - name: Install stock and test-signed upgrades
+        shell: powershell
+        run: |
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zip = [IO.Compression.ZipFile]::OpenRead((Resolve-Path input.msix))
+          [IO.Compression.ZipFileExtensions]::ExtractToFile($zip.GetEntry('Assets/Square150x150Logo.scale-200.png'), "$pwd\sample.png")
+          $zip.Dispose()
+          ./scripts/smoke.ps1

@@ -1,0 +1,10 @@
+.wrangler/
+.dev.vars*
+.env*
+wrangler.local.jsonc
+node_modules/
+*.msix
+*.exe
+*.pfx
+brand.json
+customizer
