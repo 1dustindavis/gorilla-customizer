@@ -6,11 +6,11 @@ Give [Gorilla’s App Catalog](https://github.com/1dustindavis/gorilla) your own
 
 ## Request a build
 
-Sign in with a GitHub account at least 30 days old, enter a name and pick a square PNG (256–2048 pixels, up to 2 MiB). Check the preview before submitting. You need permission to use the name and artwork.
+Sign in with a GitHub account at least 30 days old, enter a name and pick a square PNG (256–2048 pixels, up to 2 MiB). Try as many icons as you like in the preview. Changing the preview or saving its PNG uses no review or build quota. You need permission to use the name and artwork.
 
 Cloudflare Turnstile checks new submissions. An administrator reviews new branding. Once approved, the same account can reuse that exact name and icon. Select **Remember my branding** to build future releases without uploading the icon again. Otherwise you’ll need to resubmit it. Different browsers can resize the same image slightly differently and trigger another review.
 
-You can have one pending request and submit two new brands for review in any seven days. Deleting a request doesn’t reset the limit. You can start three builds per UTC day and ten per UTC calendar month, at least a minute apart. Your account shares a service-wide budget with other users. If capacity runs out, you can retry approved branding later.
+Each new icon needs approval, even if the name stays the same. You can have one pending request and submit two new brands for review in any seven days. Deleting a request doesn’t reset the limit. You can start three builds per UTC day and ten per UTC calendar month, at least a minute apart. Your account shares a service-wide budget with other users. If capacity runs out, you can retry approved branding later.
 
 Submitting the same branding again while it’s building or available for download reuses that request and its original save preference.
 

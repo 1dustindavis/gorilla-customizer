@@ -45,14 +45,15 @@ Deploy the same Worker twice. The user site handles submissions and downloads. T
 
 The user Worker limits bursts across `/login`, `/callback` and `/submit` to 12 requests per IP per 10 seconds per Cloudflare location. For an additional filter before the Worker, set a WAF rate limiting rule on the user hostname and exact path `/submit` only. Start with 10 requests per IP per 10 seconds and block for 10 seconds. A new submission can use two requests. Keep challenges off the OAuth callback and runner endpoints. Leave zone-wide Bot Fight Mode off.
 
-Both sites share a D1 budget of 25 queued builds per UTC day and 100 per UTC calendar month. Set limits below the Azure capacity you want to reserve for this service. These count jobs when queued, including failures. They do not measure Azure billing or other repositories. In the D1 console, adjust the shared row as needed.
+Both sites share a D1 budget of **250 queued builds per UTC day and 1,000 per UTC calendar month**. Each queued job counts once, including failures. These limits don’t track Azure billing or other repositories.
+
+Applying the schema preserves existing budgets. To adopt the new defaults on an existing database, run this in the D1 console. It leaves the signing switch and usage history intact.
 
 ```sql
-UPDATE budget SET daily=25, monthly=100 WHERE id=1;
-UPDATE budget SET enabled=0 WHERE id=1;
+UPDATE budget SET daily=250, monthly=1000 WHERE id=1;
 ```
 
-The second statement pauses dispatch, job claims and the final approval check before signing. Use `enabled=1` to resume. A job past its final check can still sign. For an emergency stop, disable the workflow, cancel active runs and revoke the Azure role.
+Run `UPDATE budget SET enabled=0 WHERE id=1;` to pause dispatch, job claims and the final approval check before signing. Use `enabled=1` to resume. A job past its final check can still sign. For an emergency stop, disable the workflow, cancel active runs and revoke the Azure role.
 
 ## GitHub and Azure
 

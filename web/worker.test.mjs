@@ -293,6 +293,9 @@ test("verification and rolling review quota apply before storage and survive del
 });
 test("one global slot, two concurrent approvals, pause and per-account limits", async (t) => {
   const { call, db, admin, jobs, user } = mock(t);
+  const budget = db.prepare("SELECT daily,monthly FROM budget WHERE id=1").get();
+  assert.equal(budget.daily, 250);
+  assert.equal(budget.monthly, 1000);
   db.exec("UPDATE budget SET monthly=1");
   const prepare = async (id) => {
     const r = await (await call("submit", input, id)).json();
@@ -313,7 +316,7 @@ test("one global slot, two concurrent approvals, pause and per-account limits", 
       ? 42
       : 43;
   const build = async () => (await call(row.id + "/build", {}, account)).json();
-  db.exec("UPDATE budget SET enabled=0,monthly=100");
+  db.exec("UPDATE budget SET enabled=0,monthly=1000");
   assert.equal((await build()).limited, true);
   const claim = await call(
     "runner/" + jobs[0].inputs.request_id + "/claim",
@@ -324,7 +327,7 @@ test("one global slot, two concurrent approvals, pause and per-account limits", 
   assert.equal(claim.status, 503);
   db.exec("UPDATE budget SET enabled=1,daily=1");
   assert.equal((await build()).limited, true);
-  db.exec("UPDATE budget SET daily=25");
+  db.exec("UPDATE budget SET daily=250");
   const time = Date.UTC(2026, 11, 15, 12) / 1000;
   t.mock.method(Date, "now", () => time * 1000);
   const add = db.prepare("INSERT INTO usage VALUES (?,'build',?)");
