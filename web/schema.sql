@@ -52,3 +52,49 @@ CREATE TABLE IF NOT EXISTS budget (
   monthly INTEGER NOT NULL
 );
 INSERT OR IGNORE INTO budget VALUES(1,1,250,1000);
+
+-- A review decision and its effects commit together, even if the Worker stops.
+CREATE TRIGGER IF NOT EXISTS approve_pending AFTER INSERT ON approvals
+BEGIN
+  UPDATE requests SET state='ready',login=NULL
+    WHERE fingerprint=NEW.fingerprint AND owner=NEW.owner
+      AND state='pending' AND expires>NEW.approved;
+  SELECT RAISE(ABORT,'No pending review') WHERE changes()<>1;
+END;
+CREATE TRIGGER IF NOT EXISTS revoke_requests AFTER DELETE ON approvals
+BEGIN
+  DELETE FROM requests WHERE fingerprint=OLD.fingerprint AND owner=OLD.owner;
+END;
+
+-- R2 keys are unique and never reused. Track uncommitted uploads until
+-- publication, and retired files until R2 confirms deletion.
+CREATE TABLE IF NOT EXISTS cleanup (
+  object_key TEXT PRIMARY KEY,
+  due INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS by_due ON cleanup(due);
+CREATE TRIGGER IF NOT EXISTS publish_brand AFTER INSERT ON requests
+BEGIN
+  DELETE FROM cleanup WHERE object_key='brands/'||NEW.id;
+END;
+CREATE TRIGGER IF NOT EXISTS replace_brand AFTER UPDATE OF id ON requests
+WHEN OLD.id<>NEW.id
+BEGIN
+  DELETE FROM cleanup WHERE object_key='brands/'||NEW.id;
+  INSERT OR IGNORE INTO cleanup VALUES('brands/'||OLD.id,unixepoch());
+END;
+CREATE TRIGGER IF NOT EXISTS retire_request AFTER DELETE ON requests
+BEGIN
+  INSERT OR IGNORE INTO cleanup VALUES('brands/'||OLD.id,unixepoch());
+  INSERT OR IGNORE INTO cleanup SELECT 'packages/'||OLD.job,unixepoch() WHERE OLD.job IS NOT NULL;
+END;
+CREATE TRIGGER IF NOT EXISTS retire_download AFTER UPDATE OF download_until ON requests
+WHEN OLD.download_until IS NOT NULL AND NEW.download_until IS NULL
+BEGIN
+  INSERT OR IGNORE INTO cleanup VALUES('packages/'||OLD.job,unixepoch());
+END;
+CREATE TRIGGER IF NOT EXISTS retire_unsaved AFTER UPDATE OF state ON requests
+WHEN NEW.state='done' AND NEW.saved=0
+BEGIN
+  INSERT OR IGNORE INTO cleanup VALUES('brands/'||NEW.id,unixepoch());
+END;

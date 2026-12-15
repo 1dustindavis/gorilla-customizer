@@ -111,6 +111,23 @@
       width: 52px;
       flex-shrink: 0;
     }
+    .review-art {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      margin-top: 12px;
+    }
+    .review-art canvas {
+      display: block;
+      width: 300px;
+      max-width: 100%;
+      height: auto;
+      background: white;
+      outline: 1px solid #ccd5d2;
+    }
+    .review-art canvas:last-child {
+      background: #202020;
+    }
     button,
     a {
       border: 0;
@@ -506,19 +523,31 @@
         const details = add(card, "div");
         let fp;
         if (admin || row.saved || row.state !== "done") {
-          const b = await api(base + "preview");
-          fp = b.fingerprint;
-          details.className = "preview";
-          const canvas = add(details, "canvas");
-          canvas.width = canvas.height = 300;
-          const bytes = Uint8ClampedArray.from(atob(b.pixels), (c) =>
-            c.charCodeAt(0),
-          );
-          canvas.getContext("2d").putImageData(new ImageData(bytes, 300), 0, 0);
-          add(details, "strong", b.name);
-          if (!admin && row.state === "pending") {
-            const edit = add(card, "button", "Edit pending request");
-            edit.onclick = () => editPending(row, b, canvas);
+          try {
+            const b = await api(base + "preview");
+            const bytes = Uint8ClampedArray.from(atob(b.pixels), (c) =>
+              c.charCodeAt(0),
+            );
+            const image = new ImageData(bytes, 300, 300);
+            const art = admin ? add(details, "div") : details;
+            art.className = admin ? "review-art" : "preview";
+            function draw(background) {
+              const canvas = add(art, "canvas");
+              canvas.width = canvas.height = 300;
+              canvas.setAttribute("aria-label", background);
+              canvas.getContext("2d").putImageData(image, 0, 0);
+              return canvas;
+            }
+            const canvas = draw(admin ? "Icon on light background" : "Icon");
+            if (admin) draw("Icon on dark background");
+            add(details, "strong", b.name);
+            if (!admin && row.state === "pending") {
+              const edit = add(card, "button", "Edit pending request");
+              edit.onclick = () => editPending(row, b, canvas);
+            }
+            fp = b.fingerprint;
+          } catch {
+            details.textContent = "Preview unavailable. Refresh to try again.";
           }
         }
         add(
@@ -535,6 +564,7 @@
             .join(" · "),
         );
         if (admin) {
+          if (!fp) continue;
           add(card, "small", "Approval ID " + fp.slice(0, 16));
           add(card, "br");
           action(card, "Approve and build", base + "approve", fp);

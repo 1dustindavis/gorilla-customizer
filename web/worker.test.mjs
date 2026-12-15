@@ -392,3 +392,105 @@ test("a replacement preserves the review slot and invalidates the old preview", 
     409,
   );
 });
+
+test("a failed review cannot leave a reusable approval after rejection", async (t) => {
+  const { db, call, admin, jobs } = mock(t);
+  const { id } = await (await call("submit", input)).json();
+  const { fingerprint } = await (
+    await call(id + "/preview", undefined, admin.ADMIN_EMAIL)
+  ).json();
+  db.exec(`CREATE TRIGGER interrupt BEFORE UPDATE OF state ON requests WHEN NEW.state='ready'
+BEGIN SELECT RAISE(ABORT,'interrupted'); END;`);
+  assert.equal(
+    (
+      await call(id + "/approve", {}, admin.ADMIN_EMAIL, {
+        "X-Reviewed": fingerprint,
+      })
+    ).status,
+    500,
+  );
+  assert.equal(db.prepare("SELECT 1 FROM approvals").get(), undefined);
+  assert.equal((await call(id + "/reject", {}, admin.ADMIN_EMAIL)).status, 200);
+  assert.equal((await call("submit", { ...input, token: null })).status, 428);
+  assert.equal(jobs.length, 0);
+});
+
+test("revocation cuts off every matching request even when R2 deletion fails", async (t) => {
+  const { db, call, admin, user, jobs, files } = mock(t);
+  const { id } = await (await call("submit", input)).json();
+  const { fingerprint } = await (
+    await call(id + "/preview", undefined, admin.ADMIN_EMAIL)
+  ).json();
+  const runner = (action) =>
+    call("runner/" + jobs.at(-1).inputs.request_id + "/" + action, "x", null, {
+      Authorization: "Bearer " + user.RUNNER_TOKEN,
+    });
+  assert.equal(
+    (
+      await call(id + "/approve", {}, admin.ADMIN_EMAIL, {
+        "X-Reviewed": fingerprint,
+      })
+    ).status,
+    200,
+  );
+  await runner("claim");
+  await runner("fail");
+  db.exec("DELETE FROM usage WHERE kind='build'");
+  const second = await (await call("submit", input)).json();
+  assert.notEqual(id, second.id);
+  await runner("claim");
+  await runner("upload");
+  assert.equal((await call(second.id + "/download")).status, 200);
+  const remove = user.FILES.delete;
+  user.FILES.delete = () => {
+    throw Error("Unavailable");
+  };
+  assert.equal(
+    (await call("revoke/" + fingerprint, {}, admin.ADMIN_EMAIL)).status,
+    200,
+  );
+  assert.equal((await call(second.id + "/download")).status, 404);
+  assert.equal((await call(id + "/preview")).status, 404);
+  assert.equal(db.prepare("SELECT 1 FROM requests").get(), undefined);
+  assert.ok(files.size > 0);
+  user.FILES.delete = remove;
+  db.exec("UPDATE cleanup SET due=0");
+  await sweep(user);
+  assert.equal(files.size, 0);
+  assert.equal(db.prepare("SELECT 1 FROM cleanup").get(), undefined);
+});
+
+test("interrupted uploads stay private and are collected without losing published artwork", async (t) => {
+  const { db, user, files, call } = mock(t);
+  const put = user.FILES.put;
+  user.FILES.put = async (...args) => {
+    await put(...args);
+    throw Error("Lost response");
+  };
+  assert.equal((await call("submit", input)).status, 500);
+  assert.equal(db.prepare("SELECT 1 FROM requests").get(), undefined);
+  user.FILES.put = put;
+  const { id } = await (await call("submit", input)).json();
+  db.exec(`CREATE TRIGGER interrupt BEFORE UPDATE OF id ON requests
+BEGIN SELECT RAISE(ABORT,'interrupted'); END;`);
+  const replacement = { ...input, name: "Updated", replace: id };
+  assert.equal((await call("submit", replacement)).status, 500);
+  assert.equal(files.size, 3);
+  db.exec("DROP TRIGGER interrupt; UPDATE cleanup SET due=0");
+  await sweep(user);
+  assert.deepEqual([...files.keys()], ["brands/" + id]);
+  const remove = user.FILES.delete;
+  user.FILES.delete = () => {
+    throw Error("Unavailable");
+  };
+  const next = await (await call("submit", replacement)).json();
+  assert.equal(files.size, 2);
+  user.FILES.delete = remove;
+  db.exec("UPDATE cleanup SET due=0");
+  await sweep(user);
+  assert.deepEqual([...files.keys()], ["brands/" + next.id]);
+  db.exec("UPDATE requests SET state='deleted',expires=0");
+  await sweep(user);
+  assert.equal(files.size, 0);
+  assert.equal(db.prepare("SELECT 1 FROM requests").get(), undefined);
+});

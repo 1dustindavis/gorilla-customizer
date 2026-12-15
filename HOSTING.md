@@ -12,7 +12,7 @@ Deploy the same Worker twice. The user site handles submissions and downloads. T
    wrangler r2 bucket create gorilla-customizer
    ```
 
-2. Replace both database ID placeholders in the local copy. Set both repository names if hosting a fork. Set `PUBLIC_ORIGIN` to the user site’s HTTPS origin without a trailing slash. Create a managed Turnstile widget restricted to that hostname and set `TURNSTILE_SITE_KEY`. Use a dedicated rate limit namespace ID. Initialize a fresh D1 database. If you tested the earlier email-based prototype, use a new database and bucket and preserve the last revision per release. Existing approvals cannot be linked to GitHub accounts by email.
+2. Replace both database ID placeholders in the local copy. Set both repository names if hosting a fork. Set `PUBLIC_ORIGIN` to the user site’s HTTPS origin without a trailing slash. Create a managed Turnstile widget restricted to that hostname and set `TURNSTILE_SITE_KEY`. Use a dedicated rate limit namespace ID. Initialize a fresh D1 database. If you already use the GitHub-based version, reapply the schema before deploying either Worker to install the review and cleanup triggers. If you tested the earlier email-based prototype, use a new database and bucket and preserve the last revision per release. Existing approvals cannot be linked to GitHub accounts by email.
 
    ```sh
    wrangler d1 execute gorilla-customizer --config wrangler.local.jsonc --remote --file web/schema.sql
@@ -85,9 +85,10 @@ See [What we keep](README.md#what-we-keep) for the user-facing timelines. Both W
 | R2 `brands/` | App name and normalized pixels keyed by request ID. Saved requests lose their expiry when queued. A blanket lifecycle rule here would delete saved branding. |
 | R2 `packages/` | Signed MSIX keyed by job ID. The two-day lifecycle rule is a backstop for orphaned files. The Worker checks the 24-hour download deadline on every request. |
 | D1 `approvals` | Account ID derived by HMAC from the numeric GitHub ID, branding fingerprint, HMAC proof and approval time. No automatic expiry. Revoke to remove the approval and matching requests. |
+| D1 `cleanup` | R2 object key and next deletion time. Uploads start with a one-hour cleanup deadline. Publishing the artwork clears that entry. Retired files stay listed until R2 confirms deletion. |
 | D1 `usage` | Hashed account ID, event type and time. Deleting a request leaves usage intact. Cleanup removes events after 31 days. |
 | D1 `revisions` and `budget` | Last allocated revision per Gorilla version and global limits. Keep indefinitely to prevent version reuse. Contains no account or branding data. |
 
-The user Worker runs cleanup every 10 minutes and processes up to 15 expired requests or downloads per run. Expired items become inaccessible through the site even if cleanup is delayed. Check scheduled runs for failures or a growing backlog.
+The user Worker runs cleanup every 10 minutes and tries up to 15 files per run. Failed deletions wait 10 minutes before another attempt. Expired or revoked items become inaccessible through the site even if cleanup is delayed. Check scheduled runs and monitor overdue entries in `cleanup` for a growing backlog.
 
 The production workflow removes the local branding file and MSIX at job end. Cloudflare Access logs, database recovery history, GitHub Actions logs and Azure signing records have separate retention settings. Check those settings before promising a deletion deadline. If you record approval IDs outside the service, manage those records separately.

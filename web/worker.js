@@ -124,17 +124,44 @@ async function dispatch(env, row) {
     throw new Response("Could not start build", { status: 503 });
   }
 }
-async function remove(env, row) {
+// Never couple the lifetime of an authorization to an R2 operation. Failures
+// stay queued and move behind the other keys, so one file cannot block cleanup.
+async function cleanFiles(env) {
+  const due = now();
+  const { results } = await sql(
+    env,
+    "SELECT object_key FROM cleanup WHERE due<=? ORDER BY due,rowid LIMIT 15",
+    due,
+  ).all();
+  for (const { object_key: key } of results) {
+    try {
+      await env.FILES.delete(key);
+      await sql(env, "DELETE FROM cleanup WHERE object_key=?", key).run();
+    } catch {
+      await sql(
+        env,
+        "UPDATE cleanup SET due=? WHERE object_key=?",
+        due + 600,
+        key,
+      ).run();
+    }
+  }
+}
+
+// Reserve an orphan cleanup before uploading. Publication removes it in the
+// same D1 statement that makes the request visible. A lost response is safe.
+async function stageBrand(env, id, name, pixels) {
+  const key = "brands/" + id;
+  await sql(env, "INSERT INTO cleanup VALUES(?,?)", key, now() + hour).run();
+  await env.FILES.put(key, JSON.stringify({ name, pixels }));
+}
+async function discardStage(env, id) {
   await sql(
     env,
-    "UPDATE requests SET state='deleted',login=NULL,expires=0,download_until=NULL WHERE id=?",
-    row.id,
+    "UPDATE cleanup SET due=unixepoch() WHERE object_key=?",
+    "brands/" + id,
   ).run();
-  await env.FILES.delete([
-    "brands/" + row.id,
-    "packages/" + (row.job || row.id),
-  ]);
-  await sql(env, "DELETE FROM requests WHERE id=?", row.id).run();
+  await cleanFiles(env);
 }
 async function runner(req, env, path) {
   const route = path.match(
@@ -206,7 +233,7 @@ async function runner(req, env, path) {
     await env.FILES.delete("packages/" + job);
     requireThat(false, 409);
   }
-  if (!row.saved) await env.FILES.delete("brands/" + row.id);
+  if (!row.saved) await cleanFiles(env);
   return json(true);
 }
 // Use a fresh ID so a reviewer with an old tab cannot act on the new artwork.
@@ -221,24 +248,27 @@ async function replacePending(env, owner, previous, fp, name, pixels, save) {
   ).first();
   requireThat(pending, 409);
   const id = uuid();
-  await env.FILES.put("brands/" + id, JSON.stringify({ name, pixels }));
+  await stageBrand(env, id, name, pixels);
   const changed = await sql(
     env,
     `UPDATE requests SET id=?,fingerprint=?,saved=?
      WHERE id=? AND owner=? AND state='pending' AND expires>?
-     AND NOT EXISTS(SELECT 1 FROM approvals WHERE fingerprint=requests.fingerprint)`,
+     AND NOT EXISTS(SELECT 1 FROM approvals WHERE fingerprint IN (requests.fingerprint,?))
+     AND EXISTS(SELECT 1 FROM cleanup WHERE object_key=? AND due>unixepoch())`,
     id,
     fp,
     save === true ? 1 : 0,
     previous,
     owner,
     now(),
+    fp,
+    "brands/" + id,
   ).run();
   if (!changed.meta.changes) {
-    await env.FILES.delete("brands/" + id);
+    await discardStage(env, id);
     throw new Response("Request changed", { status: 409 });
   }
-  await env.FILES.delete("brands/" + previous);
+  await cleanFiles(env);
   return json({ id, replaced: true });
 }
 async function submit(req, env, owner, login) {
@@ -276,13 +306,23 @@ async function submit(req, env, owner, login) {
   const id = uuid(),
     time = now();
   const state = approved ? "ready" : "pending";
+  // Check limits before writing R2 and again atomically at publication.
+  const eligible = `(SELECT count(*) FROM requests WHERE owner=?)<30
+    AND (?='ready' OR (
+      NOT EXISTS(SELECT 1 FROM requests WHERE owner=? AND state='pending' AND expires>?)
+      AND (SELECT count(*) FROM usage WHERE kind='review' AND owner=? AND at>?)<10))`;
+  const limits = [owner, state, owner, time, owner, time - 7 * day];
+  requireThat(
+    await sql(env, "SELECT 1 WHERE " + eligible, ...limits).first(),
+    429,
+  );
+  await stageBrand(env, id, name, pixels);
   const inserted = await sql(
     env,
     `INSERT INTO requests(id,owner,fingerprint,login,saved,state,created,expires)
-    SELECT ?,?,?,?,?,?,?,? WHERE (SELECT count(*) FROM requests WHERE owner=?)<30
-    AND (?='ready' OR (
-      NOT EXISTS(SELECT 1 FROM requests WHERE owner=? AND state='pending' AND expires>?)
-      AND (SELECT count(*) FROM usage WHERE kind='review' AND owner=? AND at>?)<10))`,
+    SELECT ?,?,?,?,?,?,?,? WHERE ${eligible}
+      AND EXISTS(SELECT 1 FROM cleanup WHERE object_key=? AND due>unixepoch())
+      AND ((?='ready') = EXISTS(SELECT 1 FROM approvals WHERE fingerprint=? AND owner=?))`,
     id,
     owner,
     fp,
@@ -291,19 +331,15 @@ async function submit(req, env, owner, login) {
     state,
     time,
     time + 7 * day,
-    owner,
+    ...limits,
+    "brands/" + id,
     state,
+    fp,
     owner,
-    time,
-    owner,
-    time - 7 * day,
   ).run();
-  requireThat(inserted.meta.changes, 429);
-  try {
-    await env.FILES.put("brands/" + id, JSON.stringify({ name, pixels }));
-  } catch {
-    await sql(env, "DELETE FROM requests WHERE id=?", id).run();
-    throw new Error();
+  if (!inserted.meta.changes) {
+    await discardStage(env, id);
+    throw new Response("Request changed", { status: 409 });
   }
   if (approved && !(await dispatch(env, { id, state, owner })))
     return json({ id, limited: true });
@@ -404,12 +440,7 @@ async function route(req, env, ctx) {
   if (admin && post && /^\/revoke\/[a-f0-9]{64}$/.test(path)) {
     const fp = path.slice(8);
     await sql(env, "DELETE FROM approvals WHERE fingerprint=?", fp).run();
-    const rows = await sql(
-      env,
-      "SELECT * FROM requests WHERE fingerprint=?",
-      fp,
-    ).all();
-    for (const r of rows.results) await remove(env, r);
+    await cleanFiles(env);
     return json(true);
   }
   const parts = path.match(
@@ -419,7 +450,8 @@ async function route(req, env, ctx) {
   const [, id, action] = parts;
   const row = await sql(
     env,
-    "SELECT * FROM requests WHERE id=? AND (expires IS NULL OR expires>?)",
+    `SELECT * FROM requests WHERE id=? AND (expires IS NULL OR expires>?)
+      AND (state='pending' OR EXISTS(SELECT 1 FROM approvals WHERE fingerprint=requests.fingerprint AND owner=requests.owner))`,
     id,
     now(),
   ).first();
@@ -440,25 +472,29 @@ async function route(req, env, ctx) {
     });
   }
   requireThat(post, 405);
-  if (action === (admin ? "reject" : "delete")) await remove(env, row);
-  else if (admin && action === "approve") {
+  if (action === (admin ? "reject" : "delete")) {
+    const result = await sql(
+      env,
+      "DELETE FROM requests WHERE id=? AND (owner=? OR (?=1 AND state='pending'))",
+      id,
+      owner ?? null,
+      admin ? 1 : 0,
+    ).run();
+    requireThat(result.meta.changes, 409);
+    await cleanFiles(env);
+  } else if (admin && action === "approve") {
     requireThat(req.headers.get("X-Reviewed") === row.fingerprint, 409);
     await brand(env, row);
     const proof = await mac(env.APPROVAL_KEY, row.fingerprint);
-    await sql(
+    const changed = await sql(
       env,
-      `INSERT OR IGNORE INTO approvals SELECT fingerprint,owner,?,? FROM requests
+      `INSERT INTO approvals SELECT fingerprint,owner,?,? FROM requests
       WHERE id=? AND fingerprint=? AND state='pending' AND expires>?`,
       proof,
       now(),
       id,
       row.fingerprint,
       now(),
-    ).run();
-    const changed = await sql(
-      env,
-      "UPDATE requests SET state='ready',login=NULL WHERE id=? AND state='pending'",
-      id,
     ).run();
     requireThat(changed.meta.changes, 409);
     if (!(await dispatch(env, { ...row, state: "ready" })))
@@ -473,7 +509,7 @@ async function route(req, env, ctx) {
       return json({ reused: true });
     await brand(env, row);
     if (!(await dispatch(env, row))) return json({ limited: true });
-    if (row.download_until) await env.FILES.delete("packages/" + row.job);
+    if (row.download_until) await cleanFiles(env);
   } else requireThat(false, 403);
   return json(true);
 }
@@ -485,23 +521,13 @@ export async function sweep(env) {
     "UPDATE requests SET state='failed' WHERE state IN ('queued','building') AND started<=?",
     time - hour,
   ).run();
-  const rows = await sql(
+  await sql(env, "DELETE FROM requests WHERE expires<=?", time).run();
+  await sql(
     env,
-    "SELECT * FROM requests WHERE expires<=? OR download_until<=? LIMIT 15",
+    "UPDATE requests SET download_until=NULL WHERE download_until<=?",
     time,
-    time,
-  ).all();
-  for (const row of rows.results) {
-    if (row.expires && row.expires <= time) await remove(env, row);
-    else {
-      await env.FILES.delete("packages/" + row.job);
-      await sql(
-        env,
-        "UPDATE requests SET download_until=NULL WHERE job=?",
-        row.job,
-      ).run();
-    }
-  }
+  ).run();
+  await cleanFiles(env);
 }
 export default {
   async fetch(req, env, ctx) {
