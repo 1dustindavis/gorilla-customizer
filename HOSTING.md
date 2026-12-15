@@ -12,7 +12,9 @@ Deploy the same Worker twice. The user site handles submissions and downloads. T
    wrangler r2 bucket create gorilla-customizer
    ```
 
-2. Replace both database ID placeholders in the local copy. Set both repository names if hosting a fork. Set `PUBLIC_ORIGIN` to the user site’s HTTPS origin without a trailing slash. Create a managed Turnstile widget restricted to that hostname and set `TURNSTILE_SITE_KEY`. Use a dedicated rate limit namespace ID. Initialize a fresh D1 database. If you already use the GitHub-based version, reapply the schema before deploying either Worker to install the review and cleanup triggers. If you tested the earlier email-based prototype, use a new database and bucket and preserve the last revision per release. Existing approvals cannot be linked to GitHub accounts by email.
+2. Replace both database ID placeholders in the local copy. Set both repository names if hosting a fork. Set `PUBLIC_ORIGIN` to the user site’s HTTPS origin without a trailing slash. Create a managed Turnstile widget restricted to that hostname and set `TURNSTILE_SITE_KEY`. Use a dedicated rate limit namespace ID. Start with a fresh D1 database and R2 bucket.
+
+   If you tested an earlier prototype, pause submissions and dispatch, then finish or cancel active jobs before stopping both old Workers. The schema does not migrate old approvals or find abandoned uploads in an existing bucket. Carry over the last revision per release before enabling builds. Ask testers to resubmit branding for review. Retire the old storage according to your retention policy.
 
    ```sh
    wrangler d1 execute gorilla-customizer --config wrangler.local.jsonc --remote --file web/schema.sql
@@ -47,7 +49,7 @@ The user Worker limits bursts across `/login`, `/callback` and `/submit` to 12 r
 
 Both sites share a D1 budget of **250 queued builds per UTC day and 1,000 per UTC calendar month**. Each queued job counts once, including failures. These limits don’t track Azure billing or other repositories.
 
-Applying the schema preserves existing budgets. To adopt the new defaults on an existing database, run this in the D1 console. It leaves the signing switch and usage history intact.
+To change the limits, edit these values in the D1 console. This leaves the signing switch and usage history intact.
 
 ```sql
 UPDATE budget SET daily=250, monthly=1000 WHERE id=1;

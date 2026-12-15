@@ -28,7 +28,7 @@ Your browser sends the app name and 300×300 icon pixels to Cloudflare. The orig
 | Browser cookies | The sign-in cookie lasts up to 10 minutes. The signed session cookie contains your username and hashed account ID for up to 8 hours. Sign out to clear it sooner. |
 | GitHub username on a pending request | Cleared on approval. Rejection or deletion removes the request. Previously approved submissions skip this step. |
 | Name, icon and request awaiting review or a place in the queue | 7 days from submission, even if you checked **Remember my branding**. |
-| Unsaved name and icon after queuing | Deleted from private storage once the package uploads successfully. If the build fails, they expire 24 hours after queuing. A retry restarts that clock. |
+| Unsaved name and icon after queuing | Queued for deletion once the package uploads successfully. If the build fails, they expire 24 hours after queuing. A retry restarts that clock. |
 | Saved name, icon and request details after queuing | Until you delete the request or an admin revokes approval, even if the build fails. |
 | Signed package containing the name and icon | Available for 24 hours from upload. Deletion, revocation or a rebuild can end access sooner. Unsaved request details expire with the download. |
 | Approval fingerprint, account ID derived from your numeric GitHub ID, approval proof and date | Until an admin revokes approval. This lets us recognize the same branding without keeping the artwork. |
@@ -38,7 +38,7 @@ Your browser sends the app name and 300×300 icon pixels to Cloudflare. The orig
 
 GitHub Actions receives a random job ID and retrieves the approved branding for the build. The runner sees the app name and pixels in plain text. We don’t send your GitHub username to the runner or publish the package as a GitHub artifact. Job IDs, times and status may be public. Avoid confidential branding.
 
-Expiration ends access first. [Scheduled cleanup](HOSTING.md#storage-and-cleanup) removes expired records and files separately. Cloudflare uses your IP for short-term rate limiting. The app does not store it in D1 or R2. Provider logs and backups follow their own retention settings.
+Deletion, revocation and expiration end access first. Interrupted artwork uploads are queued for cleanup after an hour. We keep the file key and retry time until storage confirms deletion. [Scheduled cleanup](HOSTING.md#storage-and-cleanup) removes expired records and files separately. Cloudflare uses your IP for short-term rate limiting. The app does not store it in D1 or R2. Provider logs and backups follow their own retention settings.
 
 ## Build locally
 

@@ -436,15 +436,17 @@ test("revocation cuts off every matching request even when R2 deletion fails", a
   await runner("claim");
   await runner("fail");
   db.exec("DELETE FROM usage WHERE kind='build'");
-  const second = await (await call("submit", input)).json();
+  const second = await (await call("submit", { ...input, save: false })).json();
   assert.notEqual(id, second.id);
   await runner("claim");
-  await runner("upload");
-  assert.equal((await call(second.id + "/download")).status, 200);
   const remove = user.FILES.delete;
   user.FILES.delete = () => {
     throw Error("Unavailable");
   };
+  await runner("upload");
+  assert.ok(files.has("brands/" + second.id));
+  assert.equal((await call(second.id + "/preview")).status, 404);
+  assert.equal((await call(second.id + "/download")).status, 200);
   assert.equal(
     (await call("revoke/" + fingerprint, {}, admin.ADMIN_EMAIL)).status,
     200,

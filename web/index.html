@@ -564,16 +564,19 @@
             .join(" · "),
         );
         if (admin) {
-          if (!fp) continue;
-          add(card, "small", "Approval ID " + fp.slice(0, 16));
-          add(card, "br");
-          action(card, "Approve and build", base + "approve", fp);
+          if (fp) {
+            add(card, "small", "Approval ID " + fp.slice(0, 16));
+            add(card, "br");
+            action(card, "Approve and build", base + "approve", fp);
+          }
           action(
             card,
             "Reject",
             base + "reject",
             fp,
-            "Reject and delete this submission?",
+            fp
+              ? "Reject and delete this submission?"
+              : "The preview is unavailable. Reject and delete this submission anyway?",
           );
         } else {
           if (row.download_until > Date.now() / 1000)

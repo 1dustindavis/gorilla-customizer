@@ -459,8 +459,10 @@ async function route(req, env, ctx) {
     row && (admin ? row.state === "pending" : row.owner === owner),
     404,
   );
-  if (!post && action === "preview")
+  if (!post && action === "preview") {
+    requireThat(row.saved || row.state !== "done", 404);
     return json({ ...(await brand(env, row)), fingerprint: row.fingerprint });
+  }
   if (!admin && !post && action === "download" && row.download_until > now()) {
     const obj = await env.FILES.get("packages/" + row.job);
     requireThat(obj, 410);
