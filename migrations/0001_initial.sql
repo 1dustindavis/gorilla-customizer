@@ -44,14 +44,14 @@ BEGIN
   SELECT RAISE(ABORT,'Revision exhausted') FROM revisions WHERE version=NEW.version AND last>65535;
   UPDATE requests SET revision=(SELECT last FROM revisions WHERE version=NEW.version) WHERE id=NEW.id;
 END;
--- Both deployments read the same limits. Set enabled to 0 to pause signing.
+-- Both deployments read the same limits. Start paused until the operator verifies Access.
 CREATE TABLE IF NOT EXISTS budget (
   id INTEGER PRIMARY KEY CHECK(id=1),
   enabled INTEGER NOT NULL,
   daily INTEGER NOT NULL,
   monthly INTEGER NOT NULL
 );
-INSERT OR IGNORE INTO budget VALUES(1,1,250,1000);
+INSERT OR IGNORE INTO budget VALUES(1,0,250,1000);
 
 -- A review decision and its effects commit together, even if the Worker stops.
 CREATE TRIGGER IF NOT EXISTS approve_pending AFTER INSERT ON approvals

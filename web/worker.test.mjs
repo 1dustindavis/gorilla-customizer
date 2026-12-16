@@ -1,7 +1,7 @@
 import { createHash, createHmac } from "node:crypto";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { DatabaseSync } from "node:sqlite";
 
@@ -24,7 +24,13 @@ const { default: worker, sweep } = await import("./worker.js");
 
 function mock(t) {
   const db = new DatabaseSync(":memory:");
-  db.exec(readFileSync(new URL("./schema.sql", import.meta.url), "utf8"));
+  const dir = new URL("../migrations/", import.meta.url);
+  for (const name of readdirSync(dir)
+    .filter((n) => n.endsWith(".sql"))
+    .sort())
+    db.exec(readFileSync(new URL(name, dir), "utf8"));
+  assert.equal(db.prepare("SELECT enabled FROM budget").get().enabled, 0);
+  db.exec("UPDATE budget SET enabled=1");
   const files = new Map();
   const shared = {
     OWNER_KEY: "o".repeat(32),

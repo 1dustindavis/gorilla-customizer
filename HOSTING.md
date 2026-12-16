@@ -1,51 +1,60 @@
 # Hosting
 
-Deploy the same Worker twice. The user site handles submissions and downloads. The admin site has the approval key. Both use one private R2 bucket and D1 database. Neither site gets Azure credentials.
+The two Workers share a private R2 bucket and a D1 database. The user site handles submissions and downloads. The admin site approves branding. Only the Windows build job signs packages.
 
-## Cloudflare
+## Set up storage once
 
-1. Create a private bucket and database. Use Wrangler 4.173 or later from the repo root.
+Use Node.js 24 LTS from the repo root. Enable R2 in your Cloudflare account first. Check that the account has a workers.dev subdomain. You can close the Hello World wizard without deploying it.
 
-   ```sh
-   cp wrangler.jsonc wrangler.local.jsonc
-   wrangler d1 create gorilla-customizer
-   wrangler r2 bucket create gorilla-customizer
-   ```
+Create an ignored `.env.deploy` file with `CLOUDFLARE_ACCOUNT_ID=your-account-id`. Then run
 
-2. Replace both database ID placeholders in the local copy. Set both repository names if hosting a fork. Set `PUBLIC_ORIGIN` to the user site’s HTTPS origin without a trailing slash. Create a managed Turnstile widget restricted to that hostname and set `TURNSTILE_SITE_KEY`. Use a dedicated rate limit namespace ID. Start with a fresh D1 database and R2 bucket.
+```sh
+npm ci --ignore-scripts
+npx wrangler login
+node scripts/setup.mjs
+```
 
-   If you tested an earlier prototype, pause submissions and dispatch, then finish or cancel active jobs before stopping both old Workers. The schema does not migrate old approvals or find abandoned uploads in an existing bucket. Carry over the last revision per release before enabling builds. Ask testers to resubmit branding for review. Retire the old storage according to your retention policy.
+Setup uses your Wrangler session, prints your subdomain and gives you a `D1_DATABASE_ID` line to add to `.env.deploy`. It creates or reuses the dedicated database and bucket named `gorilla-customizer`, checks bucket privacy, adds a two-day expiration rule for `packages/` and runs pending migrations. Keep the ID after setup. With that ID set, a rerun stops if storage goes missing or the database changes. New databases start with signing paused.
 
-   ```sh
-   wrangler d1 execute gorilla-customizer --config wrangler.local.jsonc --remote --file web/schema.sql
-   wrangler deploy --config wrangler.local.jsonc --env=""
-   wrangler deploy --config wrangler.local.jsonc --env admin
-   ```
+Use fresh storage for the first deployment. An empty database created for this setup is fine. If you ran a prototype, drain its jobs first, preserve the last signed revision per release and retire the old data separately. Migrations do not recover abandoned files or transfer approvals.
 
-3. Set Worker secrets in the dashboard. Generate distinct random values of at least 32 bytes for the keys and bearer token, encoded as hex. Copy the exact strings between the indicated locations.
+## Connect the accounts
 
-   | Secret | User | Admin | GitHub production |
-   |---|:---:|:---:|:---:|
-   | OWNER_KEY | ✓ | | |
-   | SESSION_KEY | ✓ | | |
-   | OAUTH_CLIENT_ID | ✓ | | |
-   | OAUTH_CLIENT_SECRET | ✓ | | |
-   | TURNSTILE_SECRET | ✓ | | |
-   | APPROVAL_KEY | | ✓ | ✓ |
-   | ADMIN_EMAIL | | ✓ | |
-   | RUNNER_TOKEN | ✓ | | ✓ |
-   | DISPATCH_TOKEN | ✓ | ✓ | |
+Replace `<subdomain>` below with the account prefix from setup. The scripts generate `wrangler.generated.jsonc` from `wrangler.jsonc` using the current account. Keep the template valid JSON. Preview URLs stay off. For a fork, change both repository names and choose a dedicated rate limit namespace.
 
-   Register a dedicated GitHub OAuth app with the user origin and callback URL `https://<user-host>/callback`. Use its credentials only for sign-in. The Worker checks state, exchanges the code using PKCE and reads the GitHub profile. Rotate SESSION_KEY to invalidate all browser sessions.
+1. Use `https://gorilla-customizer.<subdomain>.workers.dev` as the public origin. Register a GitHub OAuth app with this homepage and append `/callback` for the callback URL. Create a managed Turnstile widget restricted to the public hostname. Add `TURNSTILE_SITE_KEY=your-site-key` to `.env.deploy`.
+2. In Cloudflare Access, restrict `gorilla-customizer-admin.<subdomain>.workers.dev` to your admin email. On the public hostname protect only `/runner/*` with a Service Auth policy for a dedicated service token. Leave GitHub sign-in public. Keep builds paused until you verify both policies.
+3. Create a fine-grained GitHub token for dispatch with Actions write access on this repository only.
 
-   Use a fine-grained GitHub token scoped to this repository with Actions write for dispatch. Protect it like a deployment credential. Rotating OWNER_KEY changes account identifiers. Rotating APPROVAL_KEY invalidates existing proofs, so revoke old approvals before rotating.
+## First deployment
 
-4. Keep the user site public for GitHub sign-in. Protect the separate admin hostname with Cloudflare Access restricted to ADMIN_EMAIL. Add an Access Service Auth application for the user hostname’s `/runner/*` path allowing only a dedicated Access service token. Leave preview URLs, workers.dev and public bucket access disabled. Use direct Worker routes so the handler receives the Access identity.
-5. Set an R2 lifecycle rule for `packages/` to delete abandoned uploads after two days. The app stops downloads after 24 hours and sweeps every ten minutes. Check your Cloudflare upload limit against the signed package size before each release.
+Create two temporary, ignored JSON files, `.env.user.json` and `.env.admin.json`. Each is a flat object with exactly the keys checked in its column below and string values. Restrict file access to yourself. Generate a separate 32-byte random hex value for each key ending in `_KEY` and for `RUNNER_TOKEN` (for example, run `openssl rand -hex 32` for each). Copy shared values exactly. Keep a backup in a password manager.
+
+| Secret | User | Admin | GitHub production |
+|---|:---:|:---:|:---:|
+| OWNER_KEY | ✓ | | |
+| SESSION_KEY | ✓ | | |
+| OAUTH_CLIENT_ID | ✓ | | |
+| OAUTH_CLIENT_SECRET | ✓ | | |
+| TURNSTILE_SECRET | ✓ | | |
+| APPROVAL_KEY | | ✓ | ✓ |
+| ADMIN_EMAIL | | ✓ | |
+| RUNNER_TOKEN | ✓ | | ✓ |
+| DISPATCH_TOKEN | ✓ | ✓ | |
+
+Run `node scripts/deploy.mjs --initial` locally. This sends each file to its Worker through Wrangler. Remove both temporary JSON files after success. Keep `.env.deploy` for local updates. Rotating OWNER_KEY changes account identifiers. Revoke old approvals before rotating APPROVAL_KEY.
+
+## Updates
+
+Use `node scripts/deploy.mjs` locally or run **Deploy Workers** on main. Both apply pending D1 migrations and deploy admin first, then the user site. They inherit existing Worker secrets. Put future schema changes in new numbered SQL files in `migrations/`. Keep changes compatible with both versions during rollout. If a step fails, check which deployments completed before retrying. There is no automatic rollback.
+
+For GitHub, restrict a separate `cloudflare` environment to main and require review. Add the three values from `.env.deploy` as environment variables and `CLOUDFLARE_API_TOKEN` as an environment secret. Scope the token to the target account with Workers Scripts edit, D1 edit and Workers R2 Storage read. Treat anyone who can deploy Worker code as trusted with its secrets and storage. Keep Azure credentials and signing permissions in `production`.
+
+Run `node scripts/deploy.mjs --dry-run` to apply migrations locally and bundle both Workers with sample values. No login is needed. Live deployments check the public login page and anonymous denials. These checks cannot prove who is allowed in. Before enabling builds, verify admin sign-in, denial for a different account, and service token access to the runner path.
 
 ## Abuse controls
 
-The user Worker limits bursts across `/login`, `/callback` and `/submit` to 12 requests per IP per 10 seconds per Cloudflare location. For an additional filter before the Worker, set a WAF rate limiting rule on the user hostname and exact path `/submit` only. Start with 10 requests per IP per 10 seconds and block for 10 seconds. A new submission can use two requests. Keep challenges off the OAuth callback and runner endpoints. Leave zone-wide Bot Fight Mode off.
+The user Worker limits bursts across `/login`, `/callback` and `/submit` to 12 requests per IP per 10 seconds per Cloudflare location. On workers.dev, use the built-in limiter and Turnstile. Check the Cloudflare upload limit against the signed package size before each release.
 
 Both sites share a D1 budget of **250 queued builds per UTC day and 1,000 per UTC calendar month**. Each queued job counts once, including failures. These limits don’t track Azure billing or other repositories.
 
@@ -55,7 +64,7 @@ To change the limits, edit these values in the D1 console. This leaves the signi
 UPDATE budget SET daily=250, monthly=1000 WHERE id=1;
 ```
 
-Run `UPDATE budget SET enabled=0 WHERE id=1;` to pause dispatch, job claims and the final approval check before signing. Use `enabled=1` to resume. A job past its final check can still sign. For an emergency stop, disable the workflow, cancel active runs and revoke the Azure role.
+Run `UPDATE budget SET enabled=0 WHERE id=1;` to pause dispatch, job claims and the final approval check before signing. Run `UPDATE budget SET enabled=1 WHERE id=1;` after configuring signing and checking Access, or to resume. A job past its final check can still sign. For an emergency stop, disable the workflow, cancel active runs and revoke the Azure role.
 
 ## GitHub and Azure
 
