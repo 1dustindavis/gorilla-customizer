@@ -24,12 +24,9 @@ export function wrangler(...args) {
 export function connect() {
   if (process.env.GITHUB_ACTIONS)
     throw Error(
-      "Run setup and live deployments locally. Actions can only use --dry-run.",
+      "Run setup and full deployments locally. Actions can only use --dry-run or --workers-only.",
     );
   if (existsSync(".env.deploy")) process.loadEnvFile(".env.deploy");
-  const account = process.env.CLOUDFLARE_ACCOUNT_ID;
-  if (!/^[a-f0-9]{32}$/.test(account)) throw Error("Set CLOUDFLARE_ACCOUNT_ID");
-
   // Use the same interactive login for API checks and Wrangler commands.
   // Keep the session token out of logs, arguments and generated config.
   let session;
@@ -46,11 +43,19 @@ export function connect() {
   }
   if (session?.type !== "oauth" || !session.token)
     throw Error("Unset Cloudflare API credentials and run npx wrangler login");
+  return cloudflare(session.token);
+}
+
+export function cloudflare(token) {
+  const account = process.env.CLOUDFLARE_ACCOUNT_ID;
+  if (!/^[a-f0-9]{32}$/.test(account)) throw Error("Set CLOUDFLARE_ACCOUNT_ID");
+
+  if (!token) throw Error("Missing Cloudflare deployment token");
   return async (path, optional = false) => {
     const response = await fetch(
       "https://api.cloudflare.com/client/v4/accounts/" + account + path,
       {
-        headers: { Authorization: "Bearer " + session.token },
+        headers: { Authorization: "Bearer " + token },
         redirect: "error",
         signal: AbortSignal.timeout(30000),
       },
@@ -144,8 +149,12 @@ export function configure(id, subdomain, sitekey) {
   return c;
 }
 
-export function migrate(c, dry = false) {
+export function writeConfig(c) {
   writeFileSync(local, JSON.stringify(c, null, 2));
+}
+
+export function migrate(c, dry = false) {
+  writeConfig(c);
   wrangler(
     "d1",
     "migrations",

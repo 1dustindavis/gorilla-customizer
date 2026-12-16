@@ -1,6 +1,6 @@
 # Hosting
 
-The two Workers share a private R2 bucket and a D1 database. The user site handles submissions and downloads. The admin site approves branding. Deploy from your own machine with a local Wrangler login. GitHub Actions tests the deployment with sample settings and runs the Windows signing job. It has no Cloudflare deployment credentials.
+The two Workers share a private R2 bucket and a D1 database. The user site handles submissions and downloads. The admin site approves branding. Create the Workers locally once. Use the manual GitHub workflow for updates. Storage changes and the Windows signing job have separate credentials.
 
 ## Set up storage once
 
@@ -44,17 +44,21 @@ Create two temporary, ignored JSON files, `.env.user.json` and `.env.admin.json`
 
 Run `node scripts/deploy.mjs --initial` locally. This sends each file to its Worker through Wrangler. Remove both temporary JSON files after success. Keep `.env.deploy` for local updates. Rotating OWNER_KEY changes account identifiers. Revoke old approvals before rotating APPROVAL_KEY.
 
-## Updates
+## Deploy updates from GitHub
 
-From a clean checkout of main, review the changes you’re about to deploy. Run `npx wrangler login` again if your session has expired.
+After the first deployment, set up a dedicated [account-owned API token](https://developers.cloudflare.com/workers/authorization/workers/). Cloudflare can scope the token to individual Workers once they exist.
 
-```sh
-git pull --ff-only
-npm ci --ignore-scripts
-node scripts/deploy.mjs
-```
+1. Choose **Individual Workers** and grant **Editor** only on `gorilla-customizer` and `gorilla-customizer-admin`. Set an expiration and a reminder to rotate it. Leave all other permissions off, including account-wide Workers access, D1, R2, DNS and Access management.
+2. In GitHub, create the `cloudflare` environment. Limit deployments to the `main` branch and require a reviewer if your plan supports it. Protect main and review workflow changes. If environment secrets and branch restrictions are unavailable, keep deploying locally.
+3. Add `CLOUDFLARE_API_TOKEN` as a secret **only in that environment**. Copy `CLOUDFLARE_ACCOUNT_ID`, `D1_DATABASE_ID` and `TURNSTILE_SITE_KEY` from `.env.deploy` as environment variables. Keep signing credentials in `production`.
+4. For a release with new SQL migrations, first run `node scripts/setup.mjs` locally from the same checkout with your saved database ID. The workflow only tests migrations against local D1. It cannot check or migrate the live database.
+5. Select **Actions → Deploy Workers → Run workflow** on main. The workflow tests with sample settings before passing the token to the deployment step. It checks both existing workers.dev addresses, publishes the admin site and then the user site, and checks anonymous access. If a step fails, check which deployments completed before retrying. There is no automatic rollback.
 
-This applies pending D1 migrations and deploys the admin site first, then the user site. Both keep their existing secrets. Put future schema changes in new numbered SQL files in `migrations/`. Keep changes compatible with both versions during rollout. If a step fails, check which deployments completed before retrying. There is no automatic rollback.
+Treat deployment access as privileged. Someone who can publish code can use the Workers’ runtime secrets and bound storage through that code. For isolation from unrelated projects, use a dedicated Cloudflare account. If Cloudflare denies a deployment, check the selected Workers and token expiration before considering any change in permissions.
+
+## Local updates and checks
+
+Run `npm ci --ignore-scripts` and `node scripts/deploy.mjs` from a clean, reviewed checkout of main to apply migrations and deploy both Workers locally. Run `npx wrangler login` again if your session expired. Both deployment methods keep existing Worker secrets. Add schema changes as new numbered SQL files in `migrations/` and keep them compatible with both versions during rollout.
 
 Run `node scripts/deploy.mjs --dry-run` to apply migrations locally and bundle both Workers with sample values. No login is needed. Live deployments check the public login page and anonymous denials. These checks cannot prove who is allowed in. Before enabling builds, verify admin sign-in, denial for a different account, and service token access to the runner path.
 
@@ -90,7 +94,7 @@ Before accepting submissions, try an invented brand. Check that the admin sees t
 - Review requests on the admin hostname. Record the short approval ID privately if you’ll need to revoke it later. Revocation removes matching saved requests and downloads. It cannot recall downloaded files. Revocation does not block future review requests.
 - The runner checks the approval HMAC over the account identifier, name and pixels. It sees the branding in plaintext. Job IDs, timing and status can be public. Masking the name is a fallback. Never submit confidential artwork.
 - See the [account limits](README.md#request-a-build). An abandoned job fails after an hour. Retry from the site. A claimed job ID cannot be reused.
-- For each stable release review the official asset digest and update release.json in a PR. Check the Windows test, merge and redeploy both Workers. Keep the revisions table across deployments. Stop before revision 65536. Disable the production workflow and revoke Azure access to suspend signing.
+- For each stable release review the official asset digest and update release.json in a PR. Check the Windows test, merge and run **Deploy Workers**. Keep the revisions table across deployments. Stop before revision 65536. Disable the production workflow and revoke Azure access to suspend signing.
 
 ## Storage and cleanup
 

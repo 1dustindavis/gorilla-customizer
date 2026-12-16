@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { configure, storage } from "./cloudflare.mjs";
-import { checkSites } from "./deploy.mjs";
+import { checkSites, workerUpdate } from "./deploy.mjs";
 
 const id = "00000000-0000-0000-0000-000000000001";
 const site = configure(id, "demo", "example-key");
@@ -80,7 +80,7 @@ test("anonymous checks distinguish a Worker refusal from an Access login", async
     await assert.rejects(checkSites(site, request), /Access/);
 });
 
-test("GitHub Actions refuses setup and live deployments before authentication", () => {
+test("GitHub Actions refuses setup and full deployments before authentication", () => {
   for (const args of [
     ["scripts/setup.mjs"],
     ["scripts/deploy.mjs"],
@@ -98,4 +98,61 @@ test("GitHub Actions refuses setup and live deployments before authentication", 
     assert.equal(result.status, 1);
     assert.match(result.stderr, /Actions can only use --dry-run/);
   }
+});
+
+test("manual main deployment only queries and updates existing Workers", async () => {
+  const env = {
+    GITHUB_ACTIONS: "true",
+    GITHUB_EVENT_NAME: "workflow_dispatch",
+    GITHUB_REF: "refs/heads/main",
+    D1_DATABASE_ID: id,
+    TURNSTILE_SITE_KEY: "example-key",
+  };
+  const reads = [],
+    commands = [];
+  const get = async (path) => {
+    reads.push(path);
+    return {
+      subdomain: {
+        enabled: true,
+        url: "https://" + path.split("/").at(-1) + ".demo.workers.dev",
+      },
+    };
+  };
+  const update = (settings, read = get) =>
+    workerUpdate(
+      settings,
+      read,
+      (...args) => commands.push(args),
+      (c) => assert.deepEqual(c, site),
+    );
+  await assert.rejects(
+    update({ ...env, GITHUB_REF: "refs/heads/other" }),
+    /manual/,
+  );
+  await assert.rejects(
+    update({ ...env, GITHUB_EVENT_NAME: "pull_request" }),
+    /manual/,
+  );
+  assert.deepEqual(reads, []);
+  await assert.rejects(
+    update(env, async (path) => (path.endsWith("-admin") ? {} : get(path))),
+    /local setup/,
+  );
+  assert.deepEqual(commands, []);
+  reads.length = 0;
+  await update(env);
+  assert.deepEqual(reads, [
+    "/workers/workers/gorilla-customizer",
+    "/workers/workers/gorilla-customizer-admin",
+  ]);
+  assert.deepEqual(
+    commands,
+    ["admin", ""].map((name) => [
+      "deploy",
+      "--config",
+      "wrangler.generated.jsonc",
+      "--env=" + name,
+    ]),
+  );
 });

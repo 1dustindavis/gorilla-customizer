@@ -1,5 +1,8 @@
 import { readFileSync } from "node:fs";
 import {
+  cloudflare,
+  config,
+  writeConfig,
   connect,
   storage,
   configure,
@@ -70,7 +73,51 @@ export async function checkSites(c, request = fetch) {
   }
 }
 
+// Query each existing Worker directly. An individual Worker token cannot
+// read the account subdomain, inspect storage or run migrations.
+export async function workerUpdate(
+  env,
+  get,
+  run = wrangler,
+  save = writeConfig,
+) {
+  if (
+    env.GITHUB_ACTIONS !== "true" ||
+    env.GITHUB_EVENT_NAME !== "workflow_dispatch" ||
+    env.GITHUB_REF !== "refs/heads/main"
+  )
+    throw Error("Worker updates require a manual deployment from main");
+  const hosts = [];
+  for (const worker of [config, config.env.admin]) {
+    const { subdomain } = await get("/workers/workers/" + worker.name);
+    if (!subdomain?.enabled || !subdomain.url)
+      throw Error("Complete local setup for " + worker.name);
+    hosts.push(new URL(subdomain.url));
+  }
+  const prefix = hosts[0].hostname.split(".")[1];
+  const c = configure(env.D1_DATABASE_ID, prefix, env.TURNSTILE_SITE_KEY);
+  for (const [index, worker] of [c, c.env.admin].entries()) {
+    if (
+      hosts[index].origin !==
+      "https://" + worker.name + "." + prefix + ".workers.dev"
+    )
+      throw Error("Unexpected workers.dev host for " + worker.name);
+  }
+  save(c);
+  for (const name of ["admin", ""])
+    run("deploy", "--config", local, "--env=" + name);
+  return c;
+}
+
 async function deploy(mode) {
+  if (mode === "--workers-only") {
+    const c = await workerUpdate(
+      process.env,
+      cloudflare(process.env.CLOUDFLARE_API_TOKEN),
+    );
+    await checkSites(c);
+    return;
+  }
   if (mode && !["--initial", "--dry-run"].includes(mode))
     throw Error("Expected --initial or --dry-run");
   const dry = mode === "--dry-run";
