@@ -1,12 +1,12 @@
 # Hosting
 
-The two Workers share a private R2 bucket and a D1 database. The user site handles submissions and downloads. The admin site approves branding. Only the Windows build job signs packages.
+The two Workers share a private R2 bucket and a D1 database. The user site handles submissions and downloads. The admin site approves branding. Deploy from your own machine with a local Wrangler login. GitHub Actions tests the deployment with sample settings and runs the Windows signing job. It has no Cloudflare deployment credentials.
 
 ## Set up storage once
 
 Use Node.js 24 LTS from the repo root. Enable R2 in your Cloudflare account first. Check that the account has a workers.dev subdomain. You can close the Hello World wizard without deploying it.
 
-Create an ignored `.env.deploy` file with `CLOUDFLARE_ACCOUNT_ID=your-account-id`. Then run
+Create an ignored `.env.deploy` file with `CLOUDFLARE_ACCOUNT_ID=your-account-id`. Leave API tokens and keys out of the file and unset any in your shell. Sign in and set up storage from the repo root.
 
 ```sh
 npm ci --ignore-scripts
@@ -46,9 +46,15 @@ Run `node scripts/deploy.mjs --initial` locally. This sends each file to its Wor
 
 ## Updates
 
-Use `node scripts/deploy.mjs` locally or run **Deploy Workers** on main. Both apply pending D1 migrations and deploy admin first, then the user site. They inherit existing Worker secrets. Put future schema changes in new numbered SQL files in `migrations/`. Keep changes compatible with both versions during rollout. If a step fails, check which deployments completed before retrying. There is no automatic rollback.
+From a clean checkout of main, review the changes you’re about to deploy. Run `npx wrangler login` again if your session has expired.
 
-For GitHub, restrict a separate `cloudflare` environment to main and require review. Add the three values from `.env.deploy` as environment variables and `CLOUDFLARE_API_TOKEN` as an environment secret. Scope the token to the target account with Workers Scripts edit, D1 edit and Workers R2 Storage read. Treat anyone who can deploy Worker code as trusted with its secrets and storage. Keep Azure credentials and signing permissions in `production`.
+```sh
+git pull --ff-only
+npm ci --ignore-scripts
+node scripts/deploy.mjs
+```
+
+This applies pending D1 migrations and deploys the admin site first, then the user site. Both keep their existing secrets. Put future schema changes in new numbered SQL files in `migrations/`. Keep changes compatible with both versions during rollout. If a step fails, check which deployments completed before retrying. There is no automatic rollback.
 
 Run `node scripts/deploy.mjs --dry-run` to apply migrations locally and bundle both Workers with sample values. No login is needed. Live deployments check the public login page and anonymous denials. These checks cannot prove who is allowed in. Before enabling builds, verify admin sign-in, denial for a different account, and service token access to the runner path.
 
@@ -73,7 +79,7 @@ Protect main, review changes to the workflows and signing code, and restrict the
 In the production environment set the two shared secrets above and the following secrets.
 
 - `RUNNER_ORIGIN` is the user site HTTPS origin without a trailing slash.
-- `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET` are the Access service token credentials.
+- `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET` are the Access service token credentials for `/runner/*` only. They grant no deployment permissions.
 - `AZURE_CLIENT_ID`, `AZURE_TENANT_ID` and `AZURE_SUBSCRIPTION_ID` select the federated identity.
 - `ARTIFACT_SIGNING_ENDPOINT`, `ARTIFACT_SIGNING_ACCOUNT` and `ARTIFACT_SIGNING_PROFILE` select the signer.
 

@@ -3,8 +3,6 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 process.chdir(fileURLToPath(new URL("../", import.meta.url)));
-if (existsSync(".env.deploy") && !process.env.GITHUB_ACTIONS)
-  process.loadEnvFile(".env.deploy");
 
 process.env.WRANGLER_SEND_METRICS = "false";
 process.env.WRANGLER_HIDE_BANNER = "true";
@@ -24,29 +22,35 @@ export function wrangler(...args) {
 }
 
 export function connect() {
+  if (process.env.GITHUB_ACTIONS)
+    throw Error(
+      "Run setup and live deployments locally. Actions can only use --dry-run.",
+    );
+  if (existsSync(".env.deploy")) process.loadEnvFile(".env.deploy");
   const account = process.env.CLOUDFLARE_ACCOUNT_ID;
   if (!/^[a-f0-9]{32}$/.test(account)) throw Error("Set CLOUDFLARE_ACCOUNT_ID");
-  // Use the existing Wrangler login locally. Never print or persist the token.
-  let token = process.env.CLOUDFLARE_API_TOKEN;
-  if (!token && !process.env.GITHUB_ACTIONS) {
-    try {
-      token = JSON.parse(
-        execFileSync(
-          process.execPath,
-          ["node_modules/wrangler/bin/wrangler.js", "auth", "token", "--json"],
-          { encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] },
-        ),
-      ).token;
-    } catch {
-      throw Error("Run npx wrangler login first");
-    }
+
+  // Use the same interactive login for API checks and Wrangler commands.
+  // Keep the session token out of logs, arguments and generated config.
+  let session;
+  try {
+    session = JSON.parse(
+      execFileSync(
+        process.execPath,
+        ["node_modules/wrangler/bin/wrangler.js", "auth", "token", "--json"],
+        { encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] },
+      ),
+    );
+  } catch {
+    throw Error("Run npx wrangler login first");
   }
-  if (!token) throw Error("Missing Cloudflare API token");
+  if (session?.type !== "oauth" || !session.token)
+    throw Error("Unset Cloudflare API credentials and run npx wrangler login");
   return async (path, optional = false) => {
     const response = await fetch(
       "https://api.cloudflare.com/client/v4/accounts/" + account + path,
       {
-        headers: { Authorization: "Bearer " + token },
+        headers: { Authorization: "Bearer " + session.token },
         redirect: "error",
         signal: AbortSignal.timeout(30000),
       },

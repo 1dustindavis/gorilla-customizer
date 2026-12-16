@@ -75,8 +75,6 @@ async function deploy(mode) {
     throw Error("Expected --initial or --dry-run");
   const dry = mode === "--dry-run";
   const initial = mode === "--initial";
-  if (initial && process.env.GITHUB_ACTIONS)
-    throw Error("Use --initial locally only");
   const get = dry ? null : connect();
   const c = dry
     ? configure(

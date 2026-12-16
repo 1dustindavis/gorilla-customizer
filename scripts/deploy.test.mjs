@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { configure, storage } from "./cloudflare.mjs";
@@ -77,4 +78,24 @@ test("anonymous checks distinguish a Worker refusal from an Access login", async
   await checkSites(site, request);
   for (exposed of ["-admin.", "/runner/"])
     await assert.rejects(checkSites(site, request), /Access/);
+});
+
+test("GitHub Actions refuses setup and live deployments before authentication", () => {
+  for (const args of [
+    ["scripts/setup.mjs"],
+    ["scripts/deploy.mjs"],
+    ["scripts/deploy.mjs", "--initial"],
+  ]) {
+    const result = spawnSync(process.execPath, args, {
+      env: {
+        ...process.env,
+        GITHUB_ACTIONS: "true",
+        CLOUDFLARE_ACCOUNT_ID: "",
+        CLOUDFLARE_API_TOKEN: "dummy",
+      },
+      encoding: "utf8",
+    });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /Actions can only use --dry-run/);
+  }
 });
