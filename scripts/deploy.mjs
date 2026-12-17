@@ -6,9 +6,8 @@ import {
   connect,
   storage,
   configure,
-  local,
   migrate,
-  wrangler,
+  publish,
 } from "./cloudflare.mjs";
 
 function checkSecrets(worker) {
@@ -78,7 +77,7 @@ export async function checkSites(c, request = fetch) {
 export async function workerUpdate(
   env,
   get,
-  run = wrangler,
+  run = publish,
   save = writeConfig,
 ) {
   if (
@@ -121,8 +120,8 @@ export async function workerUpdate(
       throw Error("Check the FILES bucket for " + worker.name);
   }
   save(c);
-  for (const name of ["admin", ""])
-    run("deploy", "--config", local, "--env=" + name);
+  run(c.env.admin, "admin", []);
+  run(c, "", []);
   return c;
 }
 
@@ -152,13 +151,13 @@ async function deploy(mode) {
         process.env.TURNSTILE_SITE_KEY,
       );
   const workers = [c.env.admin, c].map((worker) => ({
+    worker,
     env: worker === c ? "" : "admin",
     flags: initial ? checkSecrets(worker) : dry ? ["--dry-run"] : [],
   }));
   if (!dry) await storage(get);
   await migrate(c, dry);
-  for (const { env, flags } of workers)
-    wrangler("deploy", "--config", local, "--env=" + env, ...flags);
+  for (const { worker, env, flags } of workers) publish(worker, env, flags);
   if (!dry) {
     await checkSites(c);
     console.log("Sign-in page and anonymous access checks passed");

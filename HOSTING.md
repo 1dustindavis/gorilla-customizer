@@ -60,7 +60,7 @@ Treat deployment access as privileged. Someone who can publish code can use the 
 
 ## Local updates and checks
 
-Run `npm ci --ignore-scripts` and `node scripts/deploy.mjs` from a clean, reviewed checkout of main to apply migrations and deploy both Workers locally. Run `npx wrangler login` again if your session expired. Both deployment methods keep existing Worker secrets. Add schema changes as new numbered SQL files in `migrations/` and keep them compatible with both versions during rollout.
+Run `npm ci --ignore-scripts` and `node scripts/deploy.mjs` from a clean, reviewed checkout of main to apply migrations and deploy both Workers locally. Run `npx wrangler login` again if your session expired. Both deployment methods keep existing Worker secrets and stop if Wrangler does not report a version ID for the expected Worker. Add schema changes as new numbered SQL files in `migrations/` and keep them compatible with both versions during rollout.
 
 Run `node scripts/deploy.mjs --dry-run` to apply migrations locally and bundle both Workers with sample values. No login is needed. Live deployments check the public login page and anonymous denials. These checks cannot prove who is allowed in. Before enabling builds, verify admin sign-in, denial for a different account, and service token access to the runner path.
 

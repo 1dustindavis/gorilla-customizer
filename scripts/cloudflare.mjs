@@ -1,5 +1,13 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 
@@ -12,14 +20,43 @@ export const local = "wrangler.generated.jsonc";
 const bucket = config.r2_buckets[0].bucket_name;
 const database = config.d1_databases[0].database_name;
 
-export function wrangler(...args) {
+function invoke(args, env = process.env) {
   execFileSync(
     process.execPath,
     ["node_modules/wrangler/bin/wrangler.js", ...args],
-    {
-      stdio: "inherit",
-    },
+    { stdio: "inherit", env },
   );
+}
+
+export function wrangler(...args) {
+  invoke(args);
+}
+
+// Wrangler can exit zero after a declined overwrite. Require a deployment
+// record from this invocation before publishing the next Worker.
+export function publish(worker, env, flags, run = invoke) {
+  const args = ["deploy", "--config", local, "--env=" + env, ...flags];
+  if (flags.includes("--dry-run")) return run(args);
+
+  const dir = mkdtempSync(join(tmpdir(), "gorilla-deploy-"));
+  const output = join(dir, "result.jsonl");
+  try {
+    run(args, { ...process.env, WRANGLER_OUTPUT_FILE_PATH: output });
+    const lines = existsSync(output)
+      ? readFileSync(output, "utf8").split("\n")
+      : [];
+    const published = lines.filter(Boolean).some((line) => {
+      const entry = JSON.parse(line);
+      return (
+        entry.type === "deploy" &&
+        entry.worker_name === worker.name &&
+        entry.version_id
+      );
+    });
+    if (!published) throw Error("No deployment confirmed for " + worker.name);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 export function connect() {

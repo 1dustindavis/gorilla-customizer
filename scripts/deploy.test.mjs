@@ -1,7 +1,8 @@
 import { spawnSync } from "node:child_process";
+import { existsSync, writeFileSync } from "node:fs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { configure, migrate, storage } from "./cloudflare.mjs";
+import { configure, migrate, publish, storage } from "./cloudflare.mjs";
 import { checkSites, workerUpdate } from "./deploy.mjs";
 
 const id = "00000000-0000-0000-0000-000000000001";
@@ -152,7 +153,7 @@ test("manual main deployment only queries and updates existing Workers", async (
     workerUpdate(
       settings,
       read,
-      (...args) => commands.push(args),
+      (worker, env, flags) => commands.push([worker.name, env, flags]),
       (c) => assert.deepEqual(c, site),
     );
   await assert.rejects(
@@ -200,13 +201,30 @@ test("manual main deployment only queries and updates existing Workers", async (
     "/workers/scripts/gorilla-customizer/settings",
     "/workers/scripts/gorilla-customizer-admin/settings",
   ]);
-  assert.deepEqual(
-    commands,
-    ["admin", ""].map((name) => [
-      "deploy",
-      "--config",
-      "wrangler.generated.jsonc",
-      "--env=" + name,
-    ]),
-  );
+  assert.deepEqual(commands, [
+    ["gorilla-customizer-admin", "admin", []],
+    ["gorilla-customizer", "", []],
+  ]);
+});
+
+test("publication needs a version ID for the expected Worker", () => {
+  const worker = site.env.admin;
+  const entry = { type: "deploy", worker_name: worker.name, version_id: id };
+  let path;
+  const attempt = (record) => publish(worker, "admin", [], (args, env) => {
+    assert.ok(args.includes("--env=admin"));
+    path = env.WRANGLER_OUTPUT_FILE_PATH;
+    if (record) writeFileSync(path, JSON.stringify(record) + "\n");
+  });
+  attempt(entry);
+  assert.ok(!existsSync(path));
+  for (const record of [
+    null,
+    { ...entry, version_id: null },
+    { ...entry, worker_name: site.name },
+    { ...entry, type: "version-upload" },
+  ]) {
+    assert.throws(() => attempt(record), /No deployment confirmed/);
+    assert.ok(!existsSync(path));
+  }
 });
