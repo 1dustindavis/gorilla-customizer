@@ -2,6 +2,7 @@
 <html lang="en">
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <meta name="format-detection" content="telephone=no" />
   <title>Gorilla Customizer</title>
   <style>
     * {
@@ -117,6 +118,14 @@
       gap: 12px;
       margin-top: 12px;
     }
+    .review-art figure {
+      margin: 0;
+      max-width: 100%;
+    }
+    .review-art figcaption {
+      font-weight: 600;
+      margin-bottom: 6px;
+    }
     .review-art canvas {
       display: block;
       width: 300px;
@@ -125,7 +134,7 @@
       background: white;
       outline: 1px solid #ccd5d2;
     }
-    .review-art canvas:last-child {
+    .review-art figure:last-child canvas {
       background: #202020;
     }
     button,
@@ -151,6 +160,11 @@
     }
     .secondary:hover {
       background: #d6e6df;
+    }
+    #icon-error:not(:empty) {
+      display: block;
+      color: #9c2920;
+      margin-top: 6px;
     }
     #notice:not(:empty) {
       background: #fff1cd;
@@ -204,10 +218,12 @@
             type="file"
             id="icon"
             accept="image/png"
+            aria-describedby="icon-help icon-error"
             required
           />
-          <small>Square PNG, 256–2048 px, up to 2 MB</small></label
-        >
+          <small id="icon-help">Square PNG, 256 to 2048 pixels per side, up to 2 MB</small>
+          <small id="icon-error" role="alert"></small>
+        </label>
         <label
           ><input id="save" type="checkbox" aria-describedby="retention" />
           Remember my branding for future releases</label
@@ -295,11 +311,17 @@
     function show(message) {
       el("notice").textContent = message;
     }
+    const icon = el("icon");
+    function iconError(message) {
+      icon.setCustomValidity(message);
+      el("icon-error").textContent = message;
+    }
     let replacing;
     function reset() {
       form.reset();
+      iconError("");
       replacing = undefined;
-      el("icon").required = true;
+      icon.required = true;
       el("cancel").hidden = true;
       el("submit").textContent = "Submit branding";
       preview.clearRect(0, 0, 300, 300);
@@ -317,7 +339,7 @@
       if (busy) return;
       reset();
       replacing = row.id;
-      el("icon").required = false;
+      icon.required = false;
       el("name").value = el("label").textContent = brand.name;
       el("save").checked = !!row.saved;
       pixels = brand.pixels;
@@ -334,26 +356,32 @@
     }
     el("name").oninput = (e) =>
       (el("label").textContent = e.target.value || "App Catalog");
-    el("icon").onchange = async (e) => {
-      const file = e.target.files[0];
+    icon.onchange = async () => {
+      const file = icon.files[0];
+      iconError("");
       pixels = "";
       el("normalized").hidden = true;
       preview.clearRect(0, 0, 300, 300);
       if (!file) return;
       try {
-        if (file.size > 2097152) throw Error();
+        if (file.size > 2097152)
+          return iconError("This file is too large. Choose a PNG up to 2 MB.");
         const header = new DataView(await file.slice(0, 24).arrayBuffer());
-        const size = header.getUint32(16);
+        if (file !== icon.files[0]) return;
         if (
+          header.byteLength < 24 ||
           header.getUint32(0) !== 0x89504e47 ||
-          header.getUint32(4) !== 0x0d0a1a0a ||
-          size < 256 ||
-          size > 2048 ||
-          size !== header.getUint32(20)
+          header.getUint32(4) !== 0x0d0a1a0a
         )
-          throw Error();
+          return iconError("Choose a PNG file.");
+        const width = header.getUint32(16);
+        const height = header.getUint32(20);
+        if (width !== height || width < 256 || width > 2048)
+          return iconError(
+            `This image is ${width} × ${height} pixels. Choose a square image with 256 to 2048 pixels per side.`,
+          );
         const bitmap = await createImageBitmap(file);
-        if (file !== el("icon").files[0]) {
+        if (file !== icon.files[0]) {
           bitmap.close();
           return;
         }
@@ -369,7 +397,9 @@
         el("normalized").hidden = false;
         show("");
       } catch {
-        show("Choose a square PNG between 256 and 2048 pixels, up to 2 MB.");
+        if (file !== icon.files[0]) return;
+        pixels = "";
+        iconError("Couldn’t read this image. Try exporting it as a new PNG.");
       }
     };
     let sitekey, scriptLoad;
@@ -532,14 +562,19 @@
             const art = admin ? add(details, "div") : details;
             art.className = admin ? "review-art" : "preview";
             function draw(background) {
-              const canvas = add(art, "canvas");
+              const parent = admin ? add(art, "figure") : art;
+              if (admin) add(parent, "figcaption", background);
+              const canvas = add(parent, "canvas");
               canvas.width = canvas.height = 300;
-              canvas.setAttribute("aria-label", background);
+              canvas.setAttribute(
+                "aria-label",
+                admin ? "Icon on " + background.toLowerCase() : "Icon",
+              );
               canvas.getContext("2d").putImageData(image, 0, 0);
               return canvas;
             }
-            const canvas = draw(admin ? "Icon on light background" : "Icon");
-            if (admin) draw("Icon on dark background");
+            const canvas = draw(admin ? "Light background" : null);
+            if (admin) draw("Dark background");
             add(details, "strong", b.name);
             if (!admin && row.state === "pending") {
               const edit = add(card, "button", "Edit pending request");
