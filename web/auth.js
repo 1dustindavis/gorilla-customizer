@@ -99,7 +99,7 @@ export async function oauth(req, env) {
     return new Response("Invalid sign-in. Start again.", { status: 403 });
   const token = await fetch("https://github.com/login/oauth/access_token", {
     method: "POST",
-    redirect: "error",
+    redirect: "manual",
     headers: { Accept: "application/json" },
     body: new URLSearchParams({
       client_id,
@@ -113,7 +113,7 @@ export async function oauth(req, env) {
   if (!access) return redirect("/?error=login", cookie(flow, "", 0));
   // No repository or email scopes. Never store the token or return it to the browser.
   const profile = await fetch("https://api.github.com/user", {
-    redirect: "error",
+    redirect: "manual",
     headers: {
       "User-Agent": "gorilla-customizer",
       Authorization: "Bearer " + access,
@@ -156,7 +156,7 @@ export async function checkChallenge(env, token) {
     "https://challenges.cloudflare.com/turnstile/v0/siteverify",
     {
       method: "POST",
-      redirect: "error",
+      redirect: "manual",
       body: new URLSearchParams({
         secret: env.TURNSTILE_SECRET,
         response: token,
