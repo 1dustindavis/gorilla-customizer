@@ -8,3 +8,4 @@ node_modules/
 *.pfx
 brand.json
 customizer
+wrangler.generated.jsonc

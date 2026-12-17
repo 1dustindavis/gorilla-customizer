@@ -21,7 +21,9 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: 24
-      - run: node --test web/worker.test.mjs
+      - run: npm ci --ignore-scripts
+      - run: node --test web/worker.test.mjs scripts/deploy.test.mjs
+      - run: node scripts/deploy.mjs --dry-run
       - run: ./scripts/base.ps1
       - run: go test ./...
         env:

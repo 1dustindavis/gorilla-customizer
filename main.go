@@ -49,6 +49,7 @@ func rpc(action string, body io.Reader) error {
 	if err != nil {
 		return err
 	}
+	req.Header.Set("User-Agent", "gorilla-customizer/1")
 	req.Header.Set("Authorization", "Bearer "+os.Getenv("RUNNER_TOKEN"))
 	req.Header.Set("CF-Access-Client-Id", os.Getenv("CF_ACCESS_CLIENT_ID"))
 	req.Header.Set("CF-Access-Client-Secret", os.Getenv("CF_ACCESS_CLIENT_SECRET"))
