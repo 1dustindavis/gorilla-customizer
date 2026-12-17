@@ -102,6 +102,23 @@ export async function workerUpdate(
       "https://" + worker.name + "." + prefix + ".workers.dev"
     )
       throw Error("Unexpected workers.dev host for " + worker.name);
+
+    // A Workers-only release must preserve the stores from local setup.
+    const { bindings } = await get(
+      "/workers/scripts/" + worker.name + "/settings",
+    );
+    const [db] = worker.d1_databases;
+    const [bucket] = worker.r2_buckets;
+    const currentDB = bindings?.find((b) => b.name === db.binding);
+    const currentFiles = bindings?.find((b) => b.name === bucket.binding);
+    if (currentDB?.type !== "d1" || currentDB.id !== db.database_id)
+      throw Error("Check the DB binding and D1_DATABASE_ID for " + worker.name);
+    if (
+      currentFiles?.type !== "r2_bucket" ||
+      currentFiles.bucket_name !== bucket.bucket_name ||
+      (currentFiles.jurisdiction ?? "") !== (bucket.jurisdiction ?? "")
+    )
+      throw Error("Check the FILES bucket for " + worker.name);
   }
   save(c);
   for (const name of ["admin", ""])
@@ -139,7 +156,7 @@ async function deploy(mode) {
     flags: initial ? checkSecrets(worker) : dry ? ["--dry-run"] : [],
   }));
   if (!dry) await storage(get);
-  migrate(c, dry);
+  await migrate(c, dry);
   for (const { env, flags } of workers)
     wrangler("deploy", "--config", local, "--env=" + env, ...flags);
   if (!dry) {

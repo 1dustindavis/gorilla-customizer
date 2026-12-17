@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { configure, storage } from "./cloudflare.mjs";
+import { configure, migrate, storage } from "./cloudflare.mjs";
 import { checkSites, workerUpdate } from "./deploy.mjs";
 
 const id = "00000000-0000-0000-0000-000000000001";
@@ -100,6 +100,28 @@ test("GitHub Actions refuses setup and full deployments before authentication", 
   }
 });
 
+test("remote migrations require confirmation and skip Wrangler's second prompt", async () => {
+  const calls = [];
+  const options = {
+    confirm: async () => false,
+    run: (...args) => calls.push(args),
+    save: () => calls.push(["save"]),
+  };
+  await assert.rejects(migrate(site, false, options), /Migration cancelled/);
+  assert.deepEqual(calls, []);
+
+  options.confirm = async (db) => db.database_id === id;
+  await migrate(site, false, options);
+  assert.equal(calls.length, 2);
+  assert.deepEqual(calls[1].slice(0, 4), ["d1", "migrations", "apply", "DB"]);
+  assert.ok(calls[1].includes("--remote"));
+  assert.ok(calls[1].includes("--force"));
+
+  options.confirm = () => assert.fail("Dry runs must be noninteractive");
+  await migrate(site, true, options);
+  assert.ok(calls.at(-1).includes("--local"));
+});
+
 test("manual main deployment only queries and updates existing Workers", async () => {
   const env = {
     GITHUB_ACTIONS: "true",
@@ -112,6 +134,13 @@ test("manual main deployment only queries and updates existing Workers", async (
     commands = [];
   const get = async (path) => {
     reads.push(path);
+    if (path.endsWith("/settings"))
+      return {
+        bindings: [
+          { type: "d1", name: "DB", id },
+          { type: "r2_bucket", name: "FILES", bucket_name: "gorilla-customizer" },
+        ],
+      };
     return {
       subdomain: {
         enabled: true,
@@ -139,12 +168,37 @@ test("manual main deployment only queries and updates existing Workers", async (
     update(env, async (path) => (path.endsWith("-admin") ? {} : get(path))),
     /local setup/,
   );
+  await assert.rejects(
+    update({ ...env, D1_DATABASE_ID: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa" }),
+    /DB binding/,
+  );
+  for (const name of ["gorilla-customizer", "gorilla-customizer-admin"]) {
+    for (const [index, change, error] of [
+      [0, { id: "other" }, /DB binding/],
+      [1, { bucket_name: "other" }, /FILES bucket/],
+      [1, { type: "kv_namespace" }, /FILES bucket/],
+      [1, { jurisdiction: "eu" }, /FILES bucket/],
+      [0, { name: "missing" }, /DB binding/],
+    ]) {
+      await assert.rejects(
+        update(env, async (path) => {
+          const result = await get(path);
+          if (path === "/workers/scripts/" + name + "/settings")
+            Object.assign(result.bindings[index], change);
+          return result;
+        }),
+        error,
+      );
+    }
+  }
   assert.deepEqual(commands, []);
   reads.length = 0;
   await update(env);
   assert.deepEqual(reads, [
     "/workers/workers/gorilla-customizer",
     "/workers/workers/gorilla-customizer-admin",
+    "/workers/scripts/gorilla-customizer/settings",
+    "/workers/scripts/gorilla-customizer-admin/settings",
   ]);
   assert.deepEqual(
     commands,

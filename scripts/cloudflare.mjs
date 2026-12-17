@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 
 process.chdir(fileURLToPath(new URL("../", import.meta.url)));
@@ -153,14 +154,35 @@ export function writeConfig(c) {
   writeFileSync(local, JSON.stringify(c, null, 2));
 }
 
-export function migrate(c, dry = false) {
-  writeConfig(c);
-  wrangler(
+async function confirmMigration(db) {
+  const input = createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    process.stdout.write(
+      `Apply any pending migrations to remote D1 ${db.database_name} (${db.database_id})? [y/N] `,
+    );
+    for await (const line of input) return /^(y|yes)$/i.test(line.trim());
+    return false;
+  } finally {
+    input.close();
+  }
+}
+
+export async function migrate(
+  c,
+  dry = false,
+  { confirm = confirmMigration, run = wrangler, save = writeConfig } = {},
+) {
+  // Wrangler exits successfully when its own migration prompt is declined.
+  if (!dry && !(await confirm(c.d1_databases[0])))
+    throw Error("Migration cancelled. Stopping before deployment.");
+  save(c);
+  run(
     "d1",
     "migrations",
     "apply",
     "DB",
     dry ? "--local" : "--remote",
+    "--force",
     "--config",
     local,
     "--env=",

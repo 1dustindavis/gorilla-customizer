@@ -4,7 +4,7 @@ const get = connect();
 const { subdomain } = await get("/workers/subdomain");
 const id = await storage(get, true);
 config.d1_databases[0].database_id = id;
-migrate(config);
+await migrate(config);
 console.log("Account subdomain:", subdomain + ".workers.dev");
 console.log("Add this line to .env.deploy");
 console.log("D1_DATABASE_ID=" + id);

@@ -16,6 +16,8 @@ node scripts/setup.mjs
 
 Setup uses your Wrangler session, prints your subdomain and gives you a `D1_DATABASE_ID` line to add to `.env.deploy`. It creates or reuses the dedicated database and bucket named `gorilla-customizer`, checks bucket privacy, adds a two-day expiration rule for `packages/` and runs pending migrations. Keep the ID after setup. With that ID set, a rerun stops if storage goes missing or the database changes. New databases start with signing paused.
 
+Setup and local deployments ask before applying any pending migrations to the displayed database. Check the ID and answer `y` to continue. Declining stops the script before migration or publication. Storage created during setup stays in place for the next run.
+
 Use fresh storage for the first deployment. An empty database created for this setup is fine. If you ran a prototype, drain its jobs first, preserve the last signed revision per release and retire the old data separately. Migrations do not recover abandoned files or transfer approvals.
 
 ## Connect the accounts
@@ -52,7 +54,7 @@ After the first deployment, set up a dedicated [account-owned API token](https:/
 2. In GitHub, create the `cloudflare` environment. Limit deployments to the `main` branch and require a reviewer if your plan supports it. Protect main and review workflow changes. If environment secrets and branch restrictions are unavailable, keep deploying locally.
 3. Add `CLOUDFLARE_API_TOKEN` as a secret **only in that environment**. Copy `CLOUDFLARE_ACCOUNT_ID`, `D1_DATABASE_ID` and `TURNSTILE_SITE_KEY` from `.env.deploy` as environment variables. Keep signing credentials in `production`.
 4. For a release with new SQL migrations, first run `node scripts/setup.mjs` locally from the same checkout with your saved database ID. The workflow only tests migrations against local D1. It cannot check or migrate the live database.
-5. Select **Actions → Deploy Workers → Run workflow** on main. The workflow tests with sample settings before passing the token to the deployment step. It checks both existing workers.dev addresses, publishes the admin site and then the user site, and checks anonymous access. If a step fails, check which deployments completed before retrying. There is no automatic rollback.
+5. Select **Actions → Deploy Workers → Run workflow** on main. The workflow tests with sample settings before passing the token to the deployment step. Before publishing either site, it checks both workers.dev addresses and compares each Worker's current `DB` and `FILES` bindings with the deployment settings. If they differ, check the GitHub database ID and the bindings in Cloudflare. Make intentional storage changes locally. The workflow publishes the admin site first, then the user site, and checks anonymous access. If a step fails, check which deployments completed before retrying. There is no automatic rollback.
 
 Treat deployment access as privileged. Someone who can publish code can use the Workers’ runtime secrets and bound storage through that code. For isolation from unrelated projects, use a dedicated Cloudflare account. If Cloudflare denies a deployment, check the selected Workers and token expiration before considering any change in permissions.
 
