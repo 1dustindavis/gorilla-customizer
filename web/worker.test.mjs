@@ -87,6 +87,8 @@ function mock(t) {
     created_at: "2015-01-01T00:00:00Z",
   };
   t.mock.method(globalThis, "fetch", async (url, options) => {
+    // The pinned Workers compatibility date rejects redirect mode "error".
+    assert.equal(options.redirect, "manual");
     if (url === "https://github.com/login/oauth/access_token") {
       const challenge = createHash("sha256")
         .update(options.body.get("code_verifier"))

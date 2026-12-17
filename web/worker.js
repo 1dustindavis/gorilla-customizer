@@ -105,6 +105,7 @@ async function dispatch(env, row) {
         "/actions/workflows/build.yml/dispatches",
       {
         method: "POST",
+        redirect: "manual",
         headers: {
           Authorization: "Bearer " + env.DISPATCH_TOKEN,
           "User-Agent": "gorilla-customizer",
