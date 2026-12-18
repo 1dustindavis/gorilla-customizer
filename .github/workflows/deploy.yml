@@ -1,13 +1,16 @@
 name: Deploy Workers
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+  workflow_call:
 permissions:
   contents: read
 concurrency:
   group: cloudflare-deploy
-  cancel-in-progress: false
+  # An older CI run finishing late must not displace a newer queued deploy.
+  queue: max
 jobs:
   deploy:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     environment: cloudflare
     runs-on: windows-latest
     timeout-minutes: 15
@@ -21,9 +24,18 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: node --test web/worker.test.mjs scripts/deploy.test.mjs
       - run: node scripts/deploy.mjs --dry-run
+      - name: Read current main after waiting for the deployment slot
+        id: main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $sha = gh api "repos/$env:GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha
+          if ($LASTEXITCODE -ne 0 -or !$sha) { throw "Could not verify main" }
+          "sha=$sha" >> $env:GITHUB_OUTPUT
       - name: Update the two existing Workers
         run: node scripts/deploy.mjs --workers-only
         env:
+          MAIN_SHA: ${{ steps.main.outputs.sha }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           D1_DATABASE_ID: ${{ vars.D1_DATABASE_ID }}
           TURNSTILE_SITE_KEY: ${{ vars.TURNSTILE_SITE_KEY }}

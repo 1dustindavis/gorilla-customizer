@@ -82,10 +82,12 @@ export async function workerUpdate(
 ) {
   if (
     env.GITHUB_ACTIONS !== "true" ||
-    env.GITHUB_EVENT_NAME !== "workflow_dispatch" ||
+    !["push", "workflow_dispatch"].includes(env.GITHUB_EVENT_NAME) ||
     env.GITHUB_REF !== "refs/heads/main"
   )
-    throw Error("Worker updates require a manual deployment from main");
+    throw Error("Worker updates require a push or manual deployment from main");
+  if (!env.GITHUB_SHA || env.GITHUB_SHA !== env.MAIN_SHA)
+    throw Error("Commit is no longer current on main. Deploy the latest main.");
   const hosts = [];
   for (const worker of [config, config.env.admin]) {
     const { subdomain } = await get("/workers/workers/" + worker.name);

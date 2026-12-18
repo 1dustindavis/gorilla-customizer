@@ -40,3 +40,8 @@ jobs:
           $graphics.Dispose()
           $icon.Dispose()
           ./scripts/smoke.ps1
+
+  deploy:
+    needs: tests
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/deploy.yml
