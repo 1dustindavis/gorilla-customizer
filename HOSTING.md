@@ -1,6 +1,6 @@
 # Hosting
 
-The two Workers share a private R2 bucket and a D1 database. The user site handles submissions and downloads. The admin site approves branding. Create the Workers locally once. Use the manual GitHub workflow for updates. Storage changes and the Windows signing job have separate credentials.
+The two Workers share a private R2 bucket and a D1 database. The user site handles submissions and downloads. The admin site approves branding. Create the Workers locally once. After setup, pushes to `main` deploy both Workers when Windows CI passes. Storage changes and the Windows signing job have separate credentials.
 
 ## Set up storage once
 
@@ -51,10 +51,15 @@ Run `node scripts/deploy.mjs --initial` locally. This sends each file to its Wor
 After the first deployment, set up a dedicated [account-owned API token](https://developers.cloudflare.com/workers/authorization/workers/). Cloudflare can scope the token to individual Workers once they exist.
 
 1. Choose **Individual Workers** and grant **Editor** only on `gorilla-customizer` and `gorilla-customizer-admin`. Set an expiration and a reminder to rotate it. Leave all other permissions off, including account-wide Workers access, D1, R2, DNS and Access management.
-2. In GitHub, create the `cloudflare` environment. Limit deployments to the `main` branch and require a reviewer if your plan supports it. Protect main and review workflow changes. If environment secrets and branch restrictions are unavailable, keep deploying locally.
+2. In GitHub, create the `cloudflare` environment. Limit deployments to the `main` branch and optionally require a reviewer if you want deployments to wait for approval. Protect main and review workflow changes. If environment secrets and branch restrictions are unavailable, keep deploying locally.
 3. Add `CLOUDFLARE_API_TOKEN` as a secret **only in that environment**. Copy `CLOUDFLARE_ACCOUNT_ID`, `D1_DATABASE_ID` and `TURNSTILE_SITE_KEY` from `.env.deploy` as environment variables. Keep signing credentials in `production`.
-4. For a release with new SQL migrations, first run `node scripts/setup.mjs` locally from the same checkout with your saved database ID. The workflow only tests migrations against local D1. It cannot check or migrate the live database.
-5. Select **Actions → Deploy Workers → Run workflow** on main. The workflow tests with sample settings before passing the token to the deployment step. Before publishing either site, it checks both workers.dev addresses and compares each Worker's current `DB` and `FILES` bindings with the deployment settings. If they differ, check the GitHub database ID and the bindings in Cloudflare. Make intentional storage changes locally. The workflow publishes the admin site first, then the user site, and checks anonymous access. If a step fails, check which deployments completed before retrying. There is no automatic rollback.
+4. If a change needs new SQL migrations, apply them locally **before merging**. Review the migration and run `node scripts/setup.mjs` from the reviewed checkout with your saved database ID. Keep schema changes compatible with the running Workers. CI tests migrations locally and cannot check or migrate live D1.
+
+A push to `main` runs **Test** and calls **Deploy Workers** only after all tests pass. Pull requests and manual runs of **Test** never deploy. To retry without a new commit, select **Actions → Deploy Workers → Run workflow** on `main`. This manual path runs the Node tests and dry run without repeating the Windows install tests.
+
+Deployments run one at a time. After the dry run, the workflow checks the current `main` commit. A stale run stops before publishing. If a new commit lands during publication, the active deployment finishes before the next one starts.
+
+Before publishing either site, it checks both workers.dev addresses and compares each Worker's current `DB` and `FILES` bindings with the deployment settings. If they differ, check the GitHub database ID and the bindings in Cloudflare. Make intentional storage changes locally. The workflow publishes the admin site first, then the user site, and checks anonymous access. If a step fails, check which deployments completed before retrying. There is no automatic rollback.
 
 Treat deployment access as privileged. Someone who can publish code can use the Workers’ runtime secrets and bound storage through that code. For isolation from unrelated projects, use a dedicated Cloudflare account. If Cloudflare denies a deployment, check the selected Workers and token expiration before considering any change in permissions.
 

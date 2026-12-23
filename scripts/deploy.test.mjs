@@ -123,11 +123,13 @@ test("remote migrations require confirmation and skip Wrangler's second prompt",
   assert.ok(calls.at(-1).includes("--local"));
 });
 
-test("manual main deployment only queries and updates existing Workers", async () => {
+test("only the current main commit can update existing Workers", async () => {
   const env = {
     GITHUB_ACTIONS: "true",
     GITHUB_EVENT_NAME: "workflow_dispatch",
     GITHUB_REF: "refs/heads/main",
+    GITHUB_SHA: "a".repeat(40),
+    MAIN_SHA: "a".repeat(40),
     D1_DATABASE_ID: id,
     TURNSTILE_SITE_KEY: "example-key",
   };
@@ -156,14 +158,16 @@ test("manual main deployment only queries and updates existing Workers", async (
       (worker, env, flags) => commands.push([worker.name, env, flags]),
       (c) => assert.deepEqual(c, site),
     );
-  await assert.rejects(
-    update({ ...env, GITHUB_REF: "refs/heads/other" }),
-    /manual/,
-  );
-  await assert.rejects(
-    update({ ...env, GITHUB_EVENT_NAME: "pull_request" }),
-    /manual/,
-  );
+  for (const event of ["pull_request", "pull_request_target", "workflow_run"])
+    await assert.rejects(update({ ...env, GITHUB_EVENT_NAME: event }), /from main/);
+  for (const event of ["push", "workflow_dispatch"]) {
+    const ctx = { ...env, GITHUB_EVENT_NAME: event };
+    for (const ref of ["refs/heads/other", "refs/tags/main"])
+      await assert.rejects(update({ ...ctx, GITHUB_REF: ref }), /from main/);
+    await assert.rejects(update({ ...ctx, GITHUB_ACTIONS: "" }), /from main/);
+    for (const sha of [undefined, "b".repeat(40)])
+      await assert.rejects(update({ ...ctx, MAIN_SHA: sha }), /current on main/);
+  }
   assert.deepEqual(reads, []);
   await assert.rejects(
     update(env, async (path) => (path.endsWith("-admin") ? {} : get(path))),
@@ -195,6 +199,10 @@ test("manual main deployment only queries and updates existing Workers", async (
   assert.deepEqual(commands, []);
   reads.length = 0;
   await update(env);
+  const manual = commands.splice(0);
+  reads.length = 0;
+  await update({ ...env, GITHUB_EVENT_NAME: "push" });
+  assert.deepEqual(commands, manual);
   assert.deepEqual(reads, [
     "/workers/workers/gorilla-customizer",
     "/workers/workers/gorilla-customizer-admin",
