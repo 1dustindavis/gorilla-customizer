@@ -1,0 +1,50 @@
+name: Verify configuration
+on: workflow_dispatch
+permissions: {}
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/main'
+    environment: production
+    runs-on: windows-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24
+      - name: Check production settings and runner authentication
+        env:
+          RUNNER_ORIGIN: ${{ secrets.RUNNER_ORIGIN }}
+          RUNNER_TOKEN: ${{ secrets.RUNNER_TOKEN }}
+          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+          APPROVAL_KEY: ${{ secrets.APPROVAL_KEY }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+          ARTIFACT_SIGNING_ENDPOINT: ${{ secrets.ARTIFACT_SIGNING_ENDPOINT }}
+          ARTIFACT_SIGNING_ACCOUNT: ${{ secrets.ARTIFACT_SIGNING_ACCOUNT }}
+          ARTIFACT_SIGNING_PROFILE: ${{ secrets.ARTIFACT_SIGNING_PROFILE }}
+        run: node scripts/verify.mjs
+      - name: Authenticate to Azure with GitHub OIDC
+        uses: Azure/login@7ddb5af1ef8758cf1353cf3b42f940aee27ba21c
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - name: Check read access to the active certificate profile
+        env:
+          SUBSCRIPTION: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+          ACCOUNT: ${{ secrets.ARTIFACT_SIGNING_ACCOUNT }}
+          PROFILE: ${{ secrets.ARTIFACT_SIGNING_PROFILE }}
+        run: |
+          $scope = "/subscriptions/$env:SUBSCRIPTION/resourceGroups/gorilla-signing/providers/Microsoft.CodeSigning/codeSigningAccounts/$env:ACCOUNT/certificateProfiles/$env:PROFILE"
+          $status = az rest --method get --url "https://management.azure.com${scope}?api-version=2025-10-13" --query properties.status -o tsv 2>$null
+          if ($LASTEXITCODE -ne 0) { throw "Cannot read certificate profile. Check its scope and the signer role." }
+          if ($status -ne "Active") { throw "Certificate profile is not active." }
+          Write-Host "Active profile confirmed. No signing operation was requested."

@@ -85,7 +85,7 @@ Run `UPDATE budget SET enabled=0 WHERE id=1;` to pause dispatch, job claims and 
 
 ## GitHub and Azure
 
-Protect main, review changes to the workflows and signing code, and restrict the production environment to main. Keep a required reviewer during rollout. Configure a dedicated Azure identity with GitHub OIDC subject `repo:1dustindavis/gorilla-customizer:environment:production` and only the Certificate Profile Signer role on the intended profile. This implementation expects the official Gorilla publisher. Confirm your signing terms before making the service available.
+Protect main, review changes to the workflows and signing code, and restrict the production environment to main. Keep a required reviewer during rollout. Configure a dedicated Azure identity with the [GitHub OIDC subject](https://docs.github.com/en/actions/reference/security/oidc) for the `production` environment. For this repository the default is `repo:1dustindavis@6790250/gorilla-customizer@1456741806:environment:production`. Grant only the Certificate Profile Signer role on the intended profile. This implementation expects the official Gorilla publisher. Confirm your signing terms before making the service available.
 
 In the production environment set the two shared secrets above and the following secrets.
 
@@ -93,6 +93,16 @@ In the production environment set the two shared secrets above and the following
 - `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET` are the Access service token credentials for `/runner/*` only. They grant no deployment permissions.
 - `AZURE_CLIENT_ID`, `AZURE_TENANT_ID` and `AZURE_SUBSCRIPTION_ID` select the federated identity.
 - `ARTIFACT_SIGNING_ENDPOINT`, `ARTIFACT_SIGNING_ACCOUNT` and `ARTIFACT_SIGNING_PROFILE` select the signer.
+
+### Verify configuration
+
+Keep builds paused and run **Actions → Verify configuration → Run workflow** on `main`. Use it again after rotating credentials. No inputs, local files or extra secrets are needed.
+
+- The workflow checks all 11 production settings and the format of the two generated keys. It checks the expected public Worker origin before sending any credentials and never follows redirects.
+- It probes `/runner/<random UUID>/check`. Cloudflare should block anonymous traffic. With the service token alone the Worker should return 403. With both credentials the Worker should return 404 because the job doesn't exist. This lookup works while signing is paused.
+- Azure login uses the build's OIDC identity. The workflow reads the configured profile in resource group `gorilla-signing` and checks that it is active. For other deployments, update the group in `verify.yml` and the expected public origin and regional endpoint in `scripts/verify.mjs`.
+
+The check never requests a signature or changes a job. It cannot confirm that the approval key matches the admin Worker or that Azure will authorize a signature. Test those with one approved build after verifying access.
 
 Before accepting submissions, try an invented brand. Check that the admin sees the expected pixels and GitHub username, a second account cannot download it, the installed package is correct and the Actions logs contain no branding. Repeat with an invalid input. Never enable production debug logging or publish the workspace as an artifact.
 

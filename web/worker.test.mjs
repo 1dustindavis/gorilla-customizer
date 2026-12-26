@@ -1,3 +1,4 @@
+import { checkRunner, checkSettings } from "../scripts/verify.mjs";
 import { createHash, createHmac } from "node:crypto";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -503,4 +504,90 @@ BEGIN SELECT RAISE(ABORT,'interrupted'); END;`);
   await sweep(user);
   assert.equal(files.size, 0);
   assert.equal(db.prepare("SELECT 1 FROM requests").get(), undefined);
+});
+
+test("configuration check authenticates against a paused Worker without a job", async (t) => {
+  const { user, db } = mock(t);
+  db.exec("UPDATE budget SET enabled=0");
+  const env = {
+    RUNNER_ORIGIN: "https://gorilla-customizer.1dustindavis.workers.dev",
+    RUNNER_TOKEN: "a".repeat(64),
+    CF_ACCESS_CLIENT_ID: "client",
+    CF_ACCESS_CLIENT_SECRET: "secret",
+    APPROVAL_KEY: "b".repeat(64),
+    AZURE_CLIENT_ID: "client",
+    AZURE_TENANT_ID: "tenant",
+    AZURE_SUBSCRIPTION_ID: "subscription",
+    ARTIFACT_SIGNING_ACCOUNT: "account",
+    ARTIFACT_SIGNING_PROFILE: "profile",
+    ARTIFACT_SIGNING_ENDPOINT: "https://wus3.codesigning.azure.net/",
+  };
+  checkSettings(env);
+  for (const key of Object.keys(env))
+    assert.throws(() => checkSettings({ ...env, [key]: "" }), new RegExp(key));
+  assert.throws(() => checkSettings({ ...env, APPROVAL_KEY: "bad" }), /APPROVAL_KEY/);
+
+  user.PUBLIC_ORIGIN = env.RUNNER_ORIGIN;
+  user.RUNNER_TOKEN = env.RUNNER_TOKEN;
+  const calls = [];
+  const probe = async (url, options) => {
+    const req = new Request(url, options);
+    calls.push(req);
+    if (
+      req.headers.get("CF-Access-Client-Id") !== "client" ||
+      req.headers.get("CF-Access-Client-Secret") !== "secret"
+    )
+      return new Response("Forbidden", { status: 403 });
+    return worker.fetch(req, user, {});
+  };
+  await checkRunner(env, probe);
+  assert.equal(calls.length, 3);
+  for (const req of calls) {
+    assert.equal(req.redirect, "manual");
+    assert.equal(req.method, "POST");
+    assert.match(new URL(req.url).pathname, /^\/runner\/[a-f0-9-]{36}\/check$/);
+  }
+  assert.equal(calls[0].headers.has("CF-Access-Client-Secret"), false);
+  assert.equal(calls[1].headers.has("Authorization"), false);
+  await assert.rejects(
+    checkRunner({ ...env, RUNNER_TOKEN: "wrong" }, probe),
+    /RUNNER_TOKEN/,
+  );
+  await assert.rejects(
+    checkRunner({ ...env, CF_ACCESS_CLIENT_SECRET: "bad" }, probe),
+    /service token/,
+  );
+  // Keep authenticated responses valid so a false pass cannot hide behind
+  // an unrelated failure in a later probe.
+  const withAnonymous = (response) => (url, opts) =>
+    opts.headers["CF-Access-Client-Id"] ? probe(url, opts) : response;
+  const login = Response.redirect("https://team.cloudflareaccess.com/login", 302);
+  await checkRunner(env, withAnonymous(login));
+  for (const response of [
+    Response.redirect("https://example.org/login", 302),
+    Response.redirect("https://team.cloudflareaccess.com.example.org/", 302),
+    Response.redirect("http://team.cloudflareaccess.com/login", 302),
+    new Response(null, { status: 302 }),
+    new Response(null, { status: 302, headers: { Location: "https://[" } }),
+    new Response("Request refused", { status: 403 }),
+    new Response(" Request refused\n", { status: 403 }),
+  ]) {
+    const before = calls.length;
+    await assert.rejects(checkRunner(env, withAnonymous(response)), /Access policy/);
+    assert.equal(calls.length, before, "credentials must not be sent");
+  }
+  await assert.rejects(
+    checkRunner(env, async (url, opts) =>
+      opts.headers.Authorization
+        ? new Response("Proxy error", { status: 404 })
+        : probe(url, opts),
+    ),
+    /RUNNER_TOKEN/,
+  );
+  const count = calls.length;
+  await assert.rejects(
+    checkRunner({ ...env, RUNNER_ORIGIN: "https://invalid.test" }, probe),
+    /RUNNER_ORIGIN/,
+  );
+  assert.equal(calls.length, count);
 });
