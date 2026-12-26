@@ -21,6 +21,22 @@ registerHooks({
     return next(url, ctx);
   },
 });
+import { discover, selectReleases } from "./releases.mjs";
+function release(version, prerelease = false) {
+  return {
+    tag_name: "v" + version,
+    prerelease,
+    draft: false,
+    published_at: "2026-12-01T00:00:00Z",
+    assets: [
+      {
+        name: "gorilla-" + version + ".msix",
+        state: "uploaded",
+        digest: "sha256:" + "a".repeat(64),
+      },
+    ],
+  };
+}
 const { default: worker, sweep } = await import("./worker.js");
 
 function mock(t) {
@@ -81,6 +97,7 @@ function mock(t) {
     TURNSTILE_SECRET: "test",
   };
   const jobs = [];
+  const recent = [release("2.31.18", true)];
   const profile = {
     id: 42,
     login: "member",
@@ -90,6 +107,9 @@ function mock(t) {
   t.mock.method(globalThis, "fetch", async (url, options) => {
     // The pinned Workers compatibility date rejects redirect mode "error".
     assert.equal(options.redirect, "manual");
+    if (url.endsWith("/releases/latest"))
+      return Response.json(release("2.31.0"));
+    if (url.endsWith("/releases?per_page=20")) return Response.json(recent);
     if (url === "https://github.com/login/oauth/access_token") {
       const challenge = createHash("sha256")
         .update(options.body.get("code_verifier"))
@@ -139,7 +159,7 @@ function mock(t) {
       email ? { access: { getIdentity: () => ({ email }) } } : {},
     );
   }
-  return { call, files, db, user, admin, jobs, profile };
+  return { call, files, db, user, admin, jobs, profile, recent };
 }
 const input = {
   token: "ok",
@@ -190,8 +210,14 @@ test("private approval, one-time claim, authenticated download, expiry, rebuild 
   assert.equal((await runner("claim")).status, 409);
   assert.equal((await runner("check")).status, 200);
   assert.equal((await runner("upload", "package")).status, 200);
-  assert.equal((await call(id + "/download", undefined, other)).status, 404);
-  assert.equal(await (await call(id + "/download")).text(), "package");
+  assert.equal(
+    (await call(id + "/download?version=2.31.0.1", undefined, other)).status,
+    404,
+  );
+  assert.equal(
+    await (await call(id + "/download?version=2.31.0.1")).text(),
+    "package",
+  );
   assert.equal((await (await call(id + "/build", {})).json()).reused, true);
   assert.equal(
     (await (await call("submit", { ...input, token: null })).json()).id,
@@ -455,12 +481,18 @@ test("revocation cuts off every matching request even when R2 deletion fails", a
   await runner("upload");
   assert.ok(files.has("brands/" + second.id));
   assert.equal((await call(second.id + "/preview")).status, 404);
-  assert.equal((await call(second.id + "/download")).status, 200);
+  assert.equal(
+    (await call(second.id + "/download?version=2.31.0.2")).status,
+    200,
+  );
   assert.equal(
     (await call("revoke/" + fingerprint, {}, admin.ADMIN_EMAIL)).status,
     200,
   );
-  assert.equal((await call(second.id + "/download")).status, 404);
+  assert.equal(
+    (await call(second.id + "/download?version=2.31.0.2")).status,
+    404,
+  );
   assert.equal((await call(id + "/preview")).status, 404);
   assert.equal(db.prepare("SELECT 1 FROM requests").get(), undefined);
   assert.ok(files.size > 0);
@@ -525,7 +557,10 @@ test("configuration check authenticates against a paused Worker without a job", 
   checkSettings(env);
   for (const key of Object.keys(env))
     assert.throws(() => checkSettings({ ...env, [key]: "" }), new RegExp(key));
-  assert.throws(() => checkSettings({ ...env, APPROVAL_KEY: "bad" }), /APPROVAL_KEY/);
+  assert.throws(
+    () => checkSettings({ ...env, APPROVAL_KEY: "bad" }),
+    /APPROVAL_KEY/,
+  );
 
   user.PUBLIC_ORIGIN = env.RUNNER_ORIGIN;
   user.RUNNER_TOKEN = env.RUNNER_TOKEN;
@@ -561,7 +596,10 @@ test("configuration check authenticates against a paused Worker without a job", 
   // an unrelated failure in a later probe.
   const withAnonymous = (response) => (url, opts) =>
     opts.headers["CF-Access-Client-Id"] ? probe(url, opts) : response;
-  const login = Response.redirect("https://team.cloudflareaccess.com/login", 302);
+  const login = Response.redirect(
+    "https://team.cloudflareaccess.com/login",
+    302,
+  );
   await checkRunner(env, withAnonymous(login));
   for (const response of [
     Response.redirect("https://example.org/login", 302),
@@ -573,7 +611,10 @@ test("configuration check authenticates against a paused Worker without a job", 
     new Response(" Request refused\n", { status: 403 }),
   ]) {
     const before = calls.length;
-    await assert.rejects(checkRunner(env, withAnonymous(response)), /Access policy/);
+    await assert.rejects(
+      checkRunner(env, withAnonymous(response)),
+      /Access policy/,
+    );
     assert.equal(calls.length, before, "credentials must not be sent");
   }
   await assert.rejects(
@@ -590,4 +631,131 @@ test("configuration check authenticates against a paused Worker without a job", 
     /RUNNER_ORIGIN/,
   );
   assert.equal(calls.length, count);
+});
+
+test("only published, newer Gorilla previews with a matching hashed MSIX are offered", () => {
+  const stable = release("2.31.9");
+  const preview = release("2.31.18", true);
+  assert.deepEqual(
+    selectReleases(stable, [preview]).map((r) => r.version),
+    ["2.31.9", "2.31.18"],
+  );
+  for (const bad of [
+    release("2.31.8", true),
+    { ...preview, draft: true },
+    { ...preview, assets: [] },
+    { ...preview, tag_name: "v2.31.19" },
+    release("2.31.65536", true),
+    release("2.31.19/evil", true),
+  ]) {
+    assert.equal(selectReleases(stable, [bad]).length, 1);
+  }
+  stable.assets[0].digest = null;
+  assert.throws(() => selectReleases(stable, [preview]));
+});
+
+test("approval follows exact version, saved branding can switch releases", async (t) => {
+  const { call, admin, jobs, user, db } = mock(t);
+  const list = async () => await (await call("list")).json();
+  assert.deepEqual((await list()).versions, ["2.31.0", "2.31.18"]);
+  assert.equal(
+    (await call("submit", { ...input, version: "2.31.17" })).status,
+    409,
+  );
+  const { id } = await (
+    await call("submit", { ...input, version: "2.31.18" })
+  ).json();
+  const row = (await list()).rows[0];
+  assert.equal(row.state, "pending");
+  assert.equal(row.version, "2.31.18");
+  const { fingerprint } = await (await call(id + "/preview")).json();
+  await call(id + "/approve", {}, admin.ADMIN_EMAIL, {
+    "X-Reviewed": fingerprint,
+  });
+  const runner = (action) =>
+    call("runner/" + jobs.at(-1).inputs.request_id + "/" + action, "x", null, {
+      Authorization: "Bearer " + user.RUNNER_TOKEN,
+    });
+  assert.equal((await (await runner("claim")).json()).version, "2.31.18");
+  await runner("upload");
+  assert.match(
+    (await call(id + "/download?version=2.31.18.1")).headers.get(
+      "content-disposition",
+    ),
+    /gorilla-2\.31\.18\.1\.msix/,
+  );
+  db.exec("DELETE FROM usage WHERE kind='build'");
+  assert.equal((await call(id + "/build", { version: "bogus" })).status, 409);
+  assert.equal((await call(id + "/build", { version: "2.31.0" })).status, 200);
+  const claim = await (await runner("claim")).json();
+  assert.equal(claim.version, "2.31.0");
+  assert.equal(claim.revision, 1);
+  await runner("upload");
+
+  // Leave a stable download open in one tab and rebuild in another.
+  const stable = id + "/download?version=2.31.0.1";
+  assert.equal((await call(stable)).status, 200);
+  db.exec("DELETE FROM usage WHERE kind='build'");
+  assert.equal((await call(id + "/build", { version: "2.31.18" })).status, 200);
+  await runner("claim");
+  await runner("upload");
+  const reads = t.mock.method(user.FILES, "get");
+  for (const stale of [
+    stable,
+    id + "/download",
+    id + "/download?version=2.31.18.1",
+  ]) {
+    assert.equal((await call(stale)).status, 410);
+  }
+  assert.equal(reads.mock.callCount(), 0);
+  const current = await call(id + "/download?version=2.31.18.2");
+  assert.equal(current.status, 200);
+  assert.match(
+    current.headers.get("content-disposition"),
+    /gorilla-2\.31\.18\.2\.msix/,
+  );
+});
+
+test("a superseded prerelease never silently switches channels on approval", async (t) => {
+  const { call, admin, jobs, recent } = mock(t);
+  const { id } = await (
+    await call("submit", { ...input, version: "2.31.18" })
+  ).json();
+  recent.length = 0;
+  const { fingerprint } = await (await call(id + "/preview")).json();
+  const result = await call(id + "/approve", {}, admin.ADMIN_EMAIL, {
+    "X-Reviewed": fingerprint,
+  });
+  assert.equal((await result.json()).needsVersion, true);
+  assert.equal(jobs.length, 0);
+  assert.equal((await (await call("list")).json()).rows[0].state, "ready");
+});
+
+test("stable discovery survives a failed or malformed prerelease lookup", async (t) => {
+  let recent;
+  t.mock.method(globalThis, "fetch", async (url) =>
+    url.endsWith("/latest") ? Response.json(release("2.31.0")) : recent(),
+  );
+  for (const failure of [
+    () => new Response(null, { status: 503 }),
+    () => Promise.reject(Error("timeout")),
+    () => new Response("invalid JSON"),
+    () => Response.json({}),
+    () => Response.json([null]),
+    () => Response.json([{ ...release("2.31.18", true), assets: null }]),
+  ]) {
+    recent = failure;
+    assert.deepEqual(await discover(), [
+      { version: "2.31.0", sha256: "a".repeat(64) },
+    ]);
+  }
+});
+
+test("prerelease metadata cannot substitute for a failed stable lookup", async (t) => {
+  t.mock.method(globalThis, "fetch", async (url) =>
+    url.endsWith("/latest")
+      ? new Response(null, { status: 503 })
+      : Response.json([release("2.31.18", true)]),
+  );
+  await assert.rejects(discover(), /lookup failed/);
 });

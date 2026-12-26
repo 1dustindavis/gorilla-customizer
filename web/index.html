@@ -75,6 +75,7 @@
       font-weight: 550;
       margin-bottom: 18px;
     }
+    select,
     input:not([type="checkbox"]) {
       display: block;
       width: 100%;
@@ -192,7 +193,7 @@
     }
   </style>
   <header>
-    <strong>Gorilla Customizer</strong><small id="version"></small
+    <strong>Gorilla Customizer</strong
     ><button class="secondary" hidden id="logout">Sign out</button>
   </header>
   <main>
@@ -205,6 +206,14 @@
     </p>
     <form hidden id="request">
       <div>
+        <label
+          >Gorilla release
+          <select id="release" required></select>
+          <small id="warning" hidden
+            >Prereleases are for testing. Returning to an older stable version
+            may require uninstalling Gorilla.</small
+          >
+        </label>
         <label
           >Application name<input
             id="name"
@@ -221,7 +230,9 @@
             aria-describedby="icon-help icon-error"
             required
           />
-          <small id="icon-help">Square PNG, 256 to 2048 pixels per side, up to 2 MB</small>
+          <small id="icon-help"
+            >Square PNG, 256 to 2048 pixels per side, up to 2 MB</small
+          >
           <small id="icon-error" role="alert"></small>
         </label>
         <label
@@ -316,9 +327,25 @@
       icon.setCustomValidity(message);
       el("icon-error").textContent = message;
     }
+    const release = el("release");
+    release.onchange = () => {
+      el("warning").hidden =
+        !release.selectedOptions[0]?.text.startsWith("Prerelease");
+    };
+    function selectRelease(version) {
+      if (version != null && release.options[0]?.value) release.value = version;
+      if (!release.value && release.options[0]?.value)
+        release.add(
+          new Option("Release changed. Choose a version.", "", false, true),
+          0,
+        );
+      release.onchange();
+    }
     let replacing;
     function reset() {
+      if (release.length > 1 && !release.options[0].value) release.remove(0);
       form.reset();
+      release.onchange();
       iconError("");
       replacing = undefined;
       icon.required = true;
@@ -339,6 +366,7 @@
       if (busy) return;
       reset();
       replacing = row.id;
+      selectRelease(row.version);
       icon.required = false;
       el("name").value = el("label").textContent = brand.name;
       el("save").checked = !!row.saved;
@@ -500,6 +528,7 @@
           name,
           pixels,
           save: el("save").checked,
+          version: release.value,
           replace: replacing,
         });
         reset();
@@ -508,6 +537,10 @@
     };
     async function result(data) {
       await refresh();
+      if (data.needsVersion)
+        show(
+          "Branding approved. The requested release is unavailable. The requester can choose a current release.",
+        );
       if (data.replaced)
         show("Pending request updated. No extra review slot used.");
       if (data.limited)
@@ -519,21 +552,37 @@
           "You already have this build or one in progress. Your existing save preference hasn't changed.",
         );
     }
-    function action(parent, label, path, fp, warning) {
+    function action(parent, label, path, fp, warning, version) {
       const b = add(parent, "button", label);
       if (warning) b.className = "secondary";
       b.onclick = () =>
         work(async () => {
           if (warning && !confirm(warning)) return;
-          await result(await api(path, {}, fp));
+          await result(await api(path, { version }, fp));
         });
     }
     async function refresh() {
-      const { admin, version, rows, grants, sitekey: key } = await api("/list");
+      const {
+        admin,
+        versions,
+        rows,
+        grants,
+        sitekey: key,
+      } = await api("/list");
       sitekey = key;
       el("logout").hidden = admin;
       el("limits").hidden = admin;
-      el("version").textContent = "Gorilla " + version;
+      // Only the initial load defaults to stable. Keep an empty choice across polls.
+      const selected = release.length ? release.value : undefined;
+      release.replaceChildren();
+      const labels = versions.map(
+        (v, i) => (i ? "Prerelease " : "Stable ") + v,
+      );
+      versions.forEach((v, i) => release.add(new Option(labels[i], v)));
+      if (!versions.length)
+        release.add(new Option("Releases unavailable. Refresh to retry.", ""));
+      selectRelease(selected);
+      el("submit").disabled = !versions.length;
       form.hidden = admin;
       if (admin) {
         el("title").textContent = "Review branding";
@@ -585,15 +634,30 @@
             details.textContent = "Preview unavailable. Refresh to try again.";
           }
         }
+        const available = row.download_until > Date.now() / 1000;
+        const status = {
+          pending: "Waiting for approval",
+          ready: "Approved · Choose a release to build",
+          queued: "Approved · Build queued",
+          building: "Approved · Building",
+          failed: "Approved · Build failed",
+          done: available
+            ? "Approved · Ready to download"
+            : "Approved · Download expired",
+        };
+        add(card, "strong", status[row.state]);
         add(
           card,
           "p",
           [
             row.login ? "@" + row.login : null,
             new Date(row.created * 1000).toLocaleString(),
-            row.state,
             row.saved ? "Saved" : "",
-            row.version ? row.version + "." + row.revision : "",
+            row.version
+              ? (labels[versions.indexOf(row.version)] ||
+                  "Gorilla " + row.version) +
+                (row.revision ? "." + row.revision : "")
+              : "",
           ]
             .filter(Boolean)
             .join(" · "),
@@ -602,7 +666,15 @@
           if (fp) {
             add(card, "small", "Approval ID " + fp.slice(0, 16));
             add(card, "br");
-            action(card, "Approve and build", base + "approve", fp);
+            action(
+              card,
+              versions.length &&
+                (!row.version || versions.includes(row.version))
+                ? "Approve and build"
+                : "Approve branding",
+              base + "approve",
+              fp,
+            );
           }
           action(
             card,
@@ -614,26 +686,36 @@
               : "The preview is unavailable. Reject and delete this submission anyway?",
           );
         } else {
-          if (row.download_until > Date.now() / 1000)
-            add(card, "a", "Download MSIX").href = base + "download";
+          if (available) {
+            const build = row.version + "." + row.revision;
+            add(card, "a", "Download MSIX · " + build).href =
+              base + "download?version=" + build;
+          }
           if (
             ["failed", "ready"].includes(row.state) ||
-            (row.saved &&
-              row.state === "done" &&
-              !(
-                row.version === version &&
-                row.download_until > Date.now() / 1000
-              ))
-          )
-            action(
-              card,
-              "Build " + version,
-              base + "build",
-              null,
-              row.download_until > Date.now() / 1000
-                ? "Replace this download with a new build?"
-                : null,
-            );
+            (row.saved && row.state === "done")
+          ) {
+            if (!versions.length)
+              add(card, "p", "Releases unavailable. Refresh to retry.");
+            versions.forEach((v, i) => {
+              if (available && row.version === v) return;
+              const warnings = [];
+              if (i)
+                warnings.push(
+                  "Prereleases are for testing. Returning to stable may require uninstalling Gorilla.",
+                );
+              if (available)
+                warnings.push("This replaces your current download.");
+              action(
+                card,
+                "Build " + labels[i],
+                base + "build",
+                null,
+                warnings.length ? warnings.join(" ") + " Continue?" : null,
+                v,
+              );
+            });
+          }
           action(
             card,
             "Delete",
@@ -668,6 +750,8 @@
       }
       if (rows.some((r) => ["building", "queued"].includes(r.state)))
         timer = setTimeout(() => work(refresh), 15000);
+      else if (!admin && rows.some((r) => r.state === "pending"))
+        timer = setTimeout(() => work(refresh), 60000);
     }
     el("logout").onclick = () =>
       work(async () => {

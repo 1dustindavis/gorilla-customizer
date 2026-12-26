@@ -25,6 +25,8 @@ jobs:
       - run: node --test web/worker.test.mjs scripts/deploy.test.mjs
       - run: node scripts/deploy.mjs --dry-run
       - run: ./scripts/base.ps1
+        env:
+          GH_TOKEN: ${{ github.token }}
       - run: go test ./...
         env:
           TEST_MSIX: input.msix

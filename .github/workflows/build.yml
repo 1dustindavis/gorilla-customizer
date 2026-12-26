@@ -24,7 +24,10 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      - run: ./scripts/base.ps1
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24
+      - run: go build -trimpath -o customizer.exe .
       - name: Claim approved request
         id: claim
         env:
@@ -35,6 +38,10 @@ jobs:
           CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
           APPROVAL_KEY: ${{ secrets.APPROVAL_KEY }}
         run: ./customizer.exe claim
+      - name: Resolve and verify the requested Gorilla release
+        run: ./scripts/base.ps1 claim
+        env:
+          GH_TOKEN: ${{ github.token }}
       - name: Repackage and compare all payload files
         run: ./customizer.exe customize
       - uses: Azure/login@7ddb5af1ef8758cf1353cf3b42f940aee27ba21c

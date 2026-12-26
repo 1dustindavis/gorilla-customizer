@@ -111,7 +111,9 @@ Before accepting submissions, try an invented brand. Check that the admin sees t
 - Review requests on the admin hostname. Record the short approval ID privately if you’ll need to revoke it later. Revocation removes matching saved requests and downloads. It cannot recall downloaded files. Revocation does not block future review requests.
 - The runner checks the approval HMAC over the account identifier, name and pixels. It sees the branding in plaintext. Job IDs, timing and status can be public. Masking the name is a fallback. Never submit confidential artwork.
 - See the [account limits](README.md#request-a-build). An abandoned job fails after an hour. Retry from the site. A claimed job ID cannot be reused.
-- For each stable release review the official asset digest and update release.json in a PR. Check the Windows test, merge and run **Deploy Workers**. Keep the revisions table across deployments. Stop before revision 65536. Disable the production workflow and revoke Azure access to suspend signing.
+- New Gorilla releases need no customizer PR or deployment. Workers cache the public version choices for five minutes. GitHub’s latest stable release is the default. The most recently published prerelease among the 20 recent releases is offered when newer than stable. Each needs a numeric vX.Y.Z tag and a matching gorilla-X.Y.Z.msix with a SHA-256 digest.
+- After claiming a job the Windows runner independently resolves the exact requested version from the official Gorilla repository. It pins the digest locally for that build, checks the download and publisher signature, and rejects unsupported package layouts. If the selected version has disappeared, retry from the approved request with a current version.
+- Keep the revisions table across deployments. Stop before revision 65536. Disable the production workflow and revoke Azure access to suspend signing.
 
 ## Storage and cleanup
 
