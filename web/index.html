@@ -332,8 +332,18 @@
       el("warning").hidden =
         !release.selectedOptions[0]?.text.startsWith("Prerelease");
     };
+    function selectRelease(version) {
+      if (version != null) release.value = version;
+      if (!release.value && release.options[0]?.value)
+        release.add(
+          new Option("Release changed. Choose a version.", "", false, true),
+          0,
+        );
+      release.onchange();
+    }
     let replacing;
     function reset() {
+      if (release.length > 1 && !release.options[0].value) release.remove(0);
       form.reset();
       release.onchange();
       iconError("");
@@ -356,8 +366,7 @@
       if (busy) return;
       reset();
       replacing = row.id;
-      if (row.version) release.value = row.version;
-      release.onchange();
+      selectRelease(row.version);
       icon.required = false;
       el("name").value = el("label").textContent = brand.name;
       el("save").checked = !!row.saved;
@@ -563,21 +572,16 @@
       sitekey = key;
       el("logout").hidden = admin;
       el("limits").hidden = admin;
-      const selected = release.value;
+      // Only the initial load defaults to stable. Keep an empty choice across polls.
+      const selected = release.length ? release.value : undefined;
       release.replaceChildren();
       const labels = versions.map(
         (v, i) => (i ? "Prerelease " : "Stable ") + v,
       );
       versions.forEach((v, i) => release.add(new Option(labels[i], v)));
-      if (selected) release.value = selected;
       if (!versions.length)
         release.add(new Option("Releases unavailable. Refresh to retry.", ""));
-      else if (!release.value)
-        release.add(
-          new Option("Release changed. Choose a version.", "", false, true),
-          0,
-        );
-      release.onchange();
+      selectRelease(selected);
       el("submit").disabled = !versions.length;
       form.hidden = admin;
       if (admin) {
