@@ -333,7 +333,7 @@
         !release.selectedOptions[0]?.text.startsWith("Prerelease");
     };
     function selectRelease(version) {
-      if (version != null) release.value = version;
+      if (version != null && release.options[0]?.value) release.value = version;
       if (!release.value && release.options[0]?.value)
         release.add(
           new Option("Release changed. Choose a version.", "", false, true),
