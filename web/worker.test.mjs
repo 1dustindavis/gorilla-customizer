@@ -654,66 +654,93 @@ test("only published, newer Gorilla previews with a matching hashed MSIX are off
   assert.throws(() => selectReleases(stable, [preview]));
 });
 
-test("approval follows exact version, saved branding can switch releases", async (t) => {
-  const { call, admin, jobs, user, db } = mock(t);
-  const list = async () => await (await call("list")).json();
-  assert.deepEqual((await list()).versions, ["2.31.0", "2.31.18"]);
+test("stable and prerelease keep independent downloads, ownership and deadlines", async (t) => {
+  const { call, admin, jobs, user, db, files } = mock(t);
+  const list = async () => (await (await call("list")).json()).rows;
+  assert.deepEqual((await (await call("list")).json()).versions, [
+    "2.31.0",
+    "2.31.18",
+  ]);
   assert.equal(
     (await call("submit", { ...input, version: "2.31.17" })).status,
     409,
   );
-  const { id } = await (
-    await call("submit", { ...input, version: "2.31.18" })
-  ).json();
-  const row = (await list()).rows[0];
-  assert.equal(row.state, "pending");
-  assert.equal(row.version, "2.31.18");
+  const { id } = await (await call("submit", input)).json();
   const { fingerprint } = await (await call(id + "/preview")).json();
   await call(id + "/approve", {}, admin.ADMIN_EMAIL, {
     "X-Reviewed": fingerprint,
   });
-  const runner = (action) =>
-    call("runner/" + jobs.at(-1).inputs.request_id + "/" + action, "x", null, {
+  const runner = (action, body = "x") =>
+    call("runner/" + jobs.at(-1).inputs.request_id + "/" + action, body, null, {
       Authorization: "Bearer " + user.RUNNER_TOKEN,
     });
-  assert.equal((await (await runner("claim")).json()).version, "2.31.18");
-  await runner("upload");
-  assert.match(
-    (await call(id + "/download?version=2.31.18.1")).headers.get(
-      "content-disposition",
-    ),
-    /gorilla-2\.31\.18\.1\.msix/,
-  );
-  db.exec("DELETE FROM usage WHERE kind='build'");
-  assert.equal((await call(id + "/build", { version: "bogus" })).status, 409);
-  assert.equal((await call(id + "/build", { version: "2.31.0" })).status, 200);
-  const claim = await (await runner("claim")).json();
-  assert.equal(claim.version, "2.31.0");
-  assert.equal(claim.revision, 1);
-  await runner("upload");
-
-  // Leave a stable download open in one tab and rebuild in another.
+  const build = async (version) =>
+    (await call(id + "/build", { version })).json();
+  const preview = () => build("2.31.18");
+  const resetLimit = () => db.exec("DELETE FROM usage WHERE kind='build'");
   const stable = id + "/download?version=2.31.0.1";
+  assert.equal((await (await runner("claim")).json()).version, "2.31.0");
+  const start = Math.floor(Date.now() / 1000);
+  await runner("upload", "stable");
+  const deadline = (await list())[0].download_until;
+  assert.ok(
+    deadline >= start + 15 * 86400 &&
+      deadline <= Math.floor(Date.now() / 1000) + 15 * 86400,
+  );
+  assert.equal((await call(id + "/build", { version: "bogus" })).status, 409);
+  db.exec("UPDATE budget SET enabled=0");
+  assert.equal((await preview()).limited, true);
+  assert.equal((await list()).length, 1);
+  assert.equal(files.size, 2);
+  db.exec("UPDATE budget SET enabled=1");
+  resetLimit();
+  const { id: other } = await preview();
+  assert.ok(other && other !== id);
+  assert.equal((await preview()).reused, true);
   assert.equal((await call(stable)).status, 200);
-  db.exec("DELETE FROM usage WHERE kind='build'");
-  assert.equal((await call(id + "/build", { version: "2.31.18" })).status, 200);
-  await runner("claim");
-  await runner("upload");
+  assert.equal((await (await runner("claim")).json()).version, "2.31.18");
+  await runner("fail");
+  assert.equal(await (await call(stable)).text(), "stable");
+  resetLimit();
+  await call(other + "/build", { version: "2.31.18" });
+  const claim = await (await runner("claim")).json();
+  assert.equal(claim.revision, 2);
+  await runner("upload", "preview");
+  const current = other + "/download?version=2.31.18.2";
+  const rows = await list();
+  assert.equal(rows.length, 2);
+  assert.equal(rows.find((r) => r.id === id).download_until, deadline);
+  const extra = rows.find((r) => r.id === other);
+  assert.equal(extra.saved, 0);
+  assert.equal(extra.previewId, id);
+  assert.deepEqual(extra.activeVersions.sort(), ["2.31.0", "2.31.18"]);
+  assert.ok(!files.has("brands/" + other));
+  assert.equal((await preview()).reused, true);
+  assert.equal(jobs.length, 3);
+  assert.equal((await call(current, undefined, 43)).status, 404);
   const reads = t.mock.method(user.FILES, "get");
   for (const stale of [
-    stable,
-    id + "/download",
-    id + "/download?version=2.31.18.1",
+    other + "/download",
+    other + "/download?version=2.31.18.1",
+    id + "/download?version=2.31.18.2",
   ]) {
     assert.equal((await call(stale)).status, 410);
   }
   assert.equal(reads.mock.callCount(), 0);
-  const current = await call(id + "/download?version=2.31.18.2");
-  assert.equal(current.status, 200);
+  assert.equal(await (await call(stable)).text(), "stable");
+  const download = await call(current);
   assert.match(
-    current.headers.get("content-disposition"),
+    download.headers.get("content-disposition"),
     /gorilla-2\.31\.18\.2\.msix/,
   );
+  assert.equal(await download.text(), "preview");
+  db.prepare("UPDATE requests SET download_until=1 WHERE id=?").run(id);
+  await sweep(user);
+  assert.equal((await call(stable)).status, 410);
+  assert.equal(await (await call(current)).text(), "preview");
+  await call("revoke/" + fingerprint, {}, admin.ADMIN_EMAIL);
+  assert.equal((await call(current)).status, 404);
+  assert.equal(files.size, 0);
 });
 
 test("a superseded prerelease never silently switches channels on approval", async (t) => {
