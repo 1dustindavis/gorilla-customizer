@@ -557,10 +557,25 @@ test("configuration check authenticates against a paused Worker without a job", 
     checkRunner({ ...env, CF_ACCESS_CLIENT_SECRET: "bad" }, probe),
     /service token/,
   );
-  await assert.rejects(
-    checkRunner(env, async () => new Response("Request refused", { status: 403 })),
-    /Access policy/,
-  );
+  // Keep authenticated responses valid so a false pass cannot hide behind
+  // an unrelated failure in a later probe.
+  const withAnonymous = (response) => (url, opts) =>
+    opts.headers["CF-Access-Client-Id"] ? probe(url, opts) : response;
+  const login = Response.redirect("https://team.cloudflareaccess.com/login", 302);
+  await checkRunner(env, withAnonymous(login));
+  for (const response of [
+    Response.redirect("https://example.org/login", 302),
+    Response.redirect("https://team.cloudflareaccess.com.example.org/", 302),
+    Response.redirect("http://team.cloudflareaccess.com/login", 302),
+    new Response(null, { status: 302 }),
+    new Response(null, { status: 302, headers: { Location: "https://[" } }),
+    new Response("Request refused", { status: 403 }),
+    new Response(" Request refused\n", { status: 403 }),
+  ]) {
+    const before = calls.length;
+    await assert.rejects(checkRunner(env, withAnonymous(response)), /Access policy/);
+    assert.equal(calls.length, before, "credentials must not be sent");
+  }
   await assert.rejects(
     checkRunner(env, async (url, opts) =>
       opts.headers.Authorization

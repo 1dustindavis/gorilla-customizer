@@ -1,3 +1,5 @@
+import { accessDenied } from "./access.mjs";
+
 export function checkSettings(env) {
   const required = [
     "RUNNER_ORIGIN",
@@ -32,24 +34,23 @@ export async function checkRunner(env, request = fetch) {
   };
   async function probe(headers) {
     try {
-      const res = await request(url, {
+      return await request(url, {
         method: "POST",
         headers: { "User-Agent": "gorilla-customizer/1", ...headers },
         redirect: "manual",
         signal: AbortSignal.timeout(15000),
       });
-      return { status: res.status, refused: (await res.text()) === "Request refused" };
     } catch {
       throw Error("Runner probe failed. Check connectivity and header values.");
     }
   }
 
   const anonymous = await probe({});
-  if (![302, 401, 403].includes(anonymous.status) || anonymous.refused)
+  if (!(await accessDenied(anonymous)))
     throw Error("Check the Cloudflare Access policy for /runner/*");
 
   const service = await probe(access);
-  if (service.status !== 403 || !service.refused)
+  if (service.status !== 403 || (await service.text()) !== "Request refused")
     throw Error("Check the Cloudflare service token and Service Auth policy");
 
   // The Worker authenticates before looking up the job and checking the pause switch.
@@ -57,7 +58,7 @@ export async function checkRunner(env, request = fetch) {
     ...access,
     Authorization: "Bearer " + env.RUNNER_TOKEN,
   });
-  if (runner.status !== 404 || !runner.refused)
+  if (runner.status !== 404 || (await runner.text()) !== "Request refused")
     throw Error("Check RUNNER_TOKEN and the Worker job lookup");
 }
 

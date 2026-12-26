@@ -1,3 +1,4 @@
+import { accessDenied } from "./access.mjs";
 import { readFileSync } from "node:fs";
 import {
   cloudflare,
@@ -59,15 +60,7 @@ export async function checkSites(c, request = fetch) {
     await probe(admin),
     await probe(origin + "/runner/" + crypto.randomUUID() + "/check", "POST"),
   ]) {
-    const login =
-      result.status === 302 &&
-      new URL(result.headers.get("location"), origin).hostname.endsWith(
-        ".cloudflareaccess.com",
-      );
-    const denied =
-      [401, 403].includes(result.status) &&
-      (await result.text()).trim() !== "Request refused";
-    if (!login && !denied)
+    if (!(await accessDenied(result)))
       throw Error("Check Cloudflare Access on admin and /runner/*");
   }
 }
