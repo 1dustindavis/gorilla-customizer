@@ -401,7 +401,7 @@ function loginPage(error) {
  <p role="status">${message}</p><a href="/login">Sign in with GitHub</a></main></html>`;
 }
 async function route(req, env, ctx) {
-  const { pathname: path, origin } = new URL(req.url);
+  const { pathname: path, origin, searchParams } = new URL(req.url);
   const admin = env.ROLE === "admin";
   requireThat(
     admin || (env.ROLE === "user" && origin === env.PUBLIC_ORIGIN),
@@ -504,13 +504,24 @@ async function route(req, env, ctx) {
     requireThat(row.saved || row.state !== "done", 404);
     return json({ ...(await brand(env, row)), fingerprint: row.fingerprint });
   }
-  if (!admin && !post && action === "download" && row.download_until > now()) {
+  if (!admin && !post && action === "download") {
+    const build = row.version + "." + row.revision;
+    const requested = searchParams.getAll("version");
+    if (
+      row.download_until <= now() ||
+      requested.length !== 1 ||
+      requested[0] !== build
+    )
+      throw new Response(
+        "Download expired or replaced. Refresh your requests for the current version.",
+        { status: 410 },
+      );
     const obj = await env.FILES.get("packages/" + row.job);
     requireThat(obj, 410);
     return new Response(obj.body, {
       headers: {
         "Content-Type": "application/msix",
-        "Content-Disposition": `attachment; filename="gorilla-${row.version}.${row.revision}.msix"`,
+        "Content-Disposition": `attachment; filename="gorilla-${build}.msix"`,
       },
     });
   }

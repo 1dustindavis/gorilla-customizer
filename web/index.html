@@ -682,12 +682,11 @@
               : "The preview is unavailable. Reject and delete this submission anyway?",
           );
         } else {
-          if (available)
-            add(
-              card,
-              "a",
-              "Download MSIX · " + row.version + "." + row.revision,
-            ).href = base + "download";
+          if (available) {
+            const build = row.version + "." + row.revision;
+            add(card, "a", "Download MSIX · " + build).href =
+              base + "download?version=" + build;
+          }
           if (
             ["failed", "ready"].includes(row.state) ||
             (row.saved && row.state === "done")

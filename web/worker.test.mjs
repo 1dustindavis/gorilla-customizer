@@ -21,7 +21,7 @@ registerHooks({
     return next(url, ctx);
   },
 });
-import { selectReleases } from "./releases.mjs";
+import { discover, selectReleases } from "./releases.mjs";
 function release(version, prerelease = false) {
   return {
     tag_name: "v" + version,
@@ -210,8 +210,14 @@ test("private approval, one-time claim, authenticated download, expiry, rebuild 
   assert.equal((await runner("claim")).status, 409);
   assert.equal((await runner("check")).status, 200);
   assert.equal((await runner("upload", "package")).status, 200);
-  assert.equal((await call(id + "/download", undefined, other)).status, 404);
-  assert.equal(await (await call(id + "/download")).text(), "package");
+  assert.equal(
+    (await call(id + "/download?version=2.31.0.1", undefined, other)).status,
+    404,
+  );
+  assert.equal(
+    await (await call(id + "/download?version=2.31.0.1")).text(),
+    "package",
+  );
   assert.equal((await (await call(id + "/build", {})).json()).reused, true);
   assert.equal(
     (await (await call("submit", { ...input, token: null })).json()).id,
@@ -475,12 +481,18 @@ test("revocation cuts off every matching request even when R2 deletion fails", a
   await runner("upload");
   assert.ok(files.has("brands/" + second.id));
   assert.equal((await call(second.id + "/preview")).status, 404);
-  assert.equal((await call(second.id + "/download")).status, 200);
+  assert.equal(
+    (await call(second.id + "/download?version=2.31.0.2")).status,
+    200,
+  );
   assert.equal(
     (await call("revoke/" + fingerprint, {}, admin.ADMIN_EMAIL)).status,
     200,
   );
-  assert.equal((await call(second.id + "/download")).status, 404);
+  assert.equal(
+    (await call(second.id + "/download?version=2.31.0.2")).status,
+    404,
+  );
   assert.equal((await call(id + "/preview")).status, 404);
   assert.equal(db.prepare("SELECT 1 FROM requests").get(), undefined);
   assert.ok(files.size > 0);
@@ -667,7 +679,9 @@ test("approval follows exact version, saved branding can switch releases", async
   assert.equal((await (await runner("claim")).json()).version, "2.31.18");
   await runner("upload");
   assert.match(
-    (await call(id + "/download")).headers.get("content-disposition"),
+    (await call(id + "/download?version=2.31.18.1")).headers.get(
+      "content-disposition",
+    ),
     /gorilla-2\.31\.18\.1\.msix/,
   );
   db.exec("DELETE FROM usage WHERE kind='build'");
@@ -676,6 +690,30 @@ test("approval follows exact version, saved branding can switch releases", async
   const claim = await (await runner("claim")).json();
   assert.equal(claim.version, "2.31.0");
   assert.equal(claim.revision, 1);
+  await runner("upload");
+
+  // Leave a stable download open in one tab and rebuild in another.
+  const stable = id + "/download?version=2.31.0.1";
+  assert.equal((await call(stable)).status, 200);
+  db.exec("DELETE FROM usage WHERE kind='build'");
+  assert.equal((await call(id + "/build", { version: "2.31.18" })).status, 200);
+  await runner("claim");
+  await runner("upload");
+  const reads = t.mock.method(user.FILES, "get");
+  for (const stale of [
+    stable,
+    id + "/download",
+    id + "/download?version=2.31.18.1",
+  ]) {
+    assert.equal((await call(stale)).status, 410);
+  }
+  assert.equal(reads.mock.callCount(), 0);
+  const current = await call(id + "/download?version=2.31.18.2");
+  assert.equal(current.status, 200);
+  assert.match(
+    current.headers.get("content-disposition"),
+    /gorilla-2\.31\.18\.2\.msix/,
+  );
 });
 
 test("a superseded prerelease never silently switches channels on approval", async (t) => {
@@ -691,4 +729,33 @@ test("a superseded prerelease never silently switches channels on approval", asy
   assert.equal((await result.json()).needsVersion, true);
   assert.equal(jobs.length, 0);
   assert.equal((await (await call("list")).json()).rows[0].state, "ready");
+});
+
+test("stable discovery survives a failed or malformed prerelease lookup", async (t) => {
+  let recent;
+  t.mock.method(globalThis, "fetch", async (url) =>
+    url.endsWith("/latest") ? Response.json(release("2.31.0")) : recent(),
+  );
+  for (const failure of [
+    () => new Response(null, { status: 503 }),
+    () => Promise.reject(Error("timeout")),
+    () => new Response("invalid JSON"),
+    () => Response.json({}),
+    () => Response.json([null]),
+    () => Response.json([{ ...release("2.31.18", true), assets: null }]),
+  ]) {
+    recent = failure;
+    assert.deepEqual(await discover(), [
+      { version: "2.31.0", sha256: "a".repeat(64) },
+    ]);
+  }
+});
+
+test("prerelease metadata cannot substitute for a failed stable lookup", async (t) => {
+  t.mock.method(globalThis, "fetch", async (url) =>
+    url.endsWith("/latest")
+      ? new Response(null, { status: 503 })
+      : Response.json([release("2.31.18", true)]),
+  );
+  await assert.rejects(discover(), /lookup failed/);
 });
