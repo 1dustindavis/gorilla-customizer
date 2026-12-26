@@ -9,3 +9,6 @@ node_modules/
 brand.json
 customizer
 wrangler.generated.jsonc
+
+release.json
+requested-version.txt

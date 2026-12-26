@@ -27,7 +27,7 @@ type Claim struct {
 }
 
 func (c Claim) approved(secret string) bool {
-	if len(secret) < 32 || !regexp.MustCompile(`^[a-f0-9]{64}$`).MatchString(c.Owner) || c.Version != release.Version {
+	if len(secret) < 32 || !regexp.MustCompile(`^[a-f0-9]{64}$`).MatchString(c.Owner) || !versionPattern.MatchString(c.Version) {
 		return false
 	}
 	h := sha256.New()
@@ -77,6 +77,9 @@ func rpc(action string, body io.Reader) error {
 		// The validated alphabet excludes command escapes and line breaks.
 		if os.Getenv("GITHUB_ACTIONS") == "true" {
 			fmt.Println("::add-mask::" + c.Name)
+		}
+		if err := os.WriteFile("requested-version.txt", []byte(c.Version), 0600); err != nil {
+			return err
 		}
 		raw, err := json.Marshal(c.Brand)
 		if err != nil {

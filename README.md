@@ -6,6 +6,8 @@ Give [Gorilla’s App Catalog](https://github.com/1dustindavis/gorilla) your own
 
 ## Request a build
 
+The latest stable Gorilla release is selected by default. If there’s a newer prerelease, you can choose it for testing. Returning to stable may require uninstalling the newer version first.
+
 Sign in with a GitHub account at least 30 days old, enter a name and pick a square PNG (256–2048 pixels, up to 2 MiB). Try as many icons as you like in the preview. Changing the preview or saving its PNG uses no review or build quota. You need permission to use the name and artwork.
 
 Cloudflare Turnstile checks new submissions. An administrator reviews new branding. Once approved, the same account can reuse that exact name and icon. Select **Remember my branding** to build future releases without uploading the icon again. Otherwise you’ll need to resubmit it. Different browsers can resize the same image slightly differently and trigger another review.
@@ -14,7 +16,9 @@ Use **Edit pending request** to change the name or icon before review. Replacing
 
 You can have one pending request and start 10 reviews in any seven days. Deleting a request doesn’t reset the limit. You can start 10 builds per UTC day and 100 per UTC calendar month, at least a minute apart. Your account shares a service-wide budget with other users. If capacity runs out, you can retry approved branding later.
 
-Submitting the same branding again while it’s building or available for download reuses that request and its original save preference.
+**Waiting for approval** means an admin still needs to review your branding. **Approved** means you can reuse it for either release. If your chosen version is superseded before the build starts, choose a current version on the approved request. Building again on the same request replaces its download.
+
+Submitting the same branding for the same release again while it’s building or available for download reuses that request and its original save preference.
 
 Use **Refresh** to check progress. Download the signed package within 24 hours. Delete a request to remove its saved branding and download. The administrator can revoke the approval separately.
 
@@ -42,10 +46,10 @@ Deletion, revocation and expiration end access first. Interrupted artwork upload
 
 ## Build locally
 
-Use Go 1.25 or later and a Windows SDK with MakeAppx on your PATH. Download the official x64 MSIX specified in [release.json](release.json).
+Use Node 24, Go 1.25 or later and a Windows SDK with MakeAppx on your PATH. The first command downloads and verifies the latest stable MSIX and writes its version and digest to a local `release.json`. Use `./scripts/base.ps1 prerelease` for the newer prerelease.
 
 ```powershell
-go build -o customizer.exe .
+./scripts/base.ps1
 ./customizer.exe customize --base input.msix --name "Example Center" --icon icon.png --revision 1 --output example.msix
 ./customizer.exe verify --base input.msix --name "Example Center" --icon icon.png --revision 1 --output example.msix
 ```

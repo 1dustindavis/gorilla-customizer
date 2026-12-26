@@ -1,6 +1,29 @@
 import { identity, oauth, checkChallenge } from "./auth.js";
 import page from "./index.html";
-import release from "../release.json";
+import { discover } from "./releases.mjs";
+
+// Cache only public versions. Never share request-scoped promises across Worker requests.
+const catalogs = new WeakMap();
+async function versions(env) {
+  const cached = catalogs.get(env);
+  if (cached?.until > now()) return cached.values;
+  try {
+    const values = (await discover(env.DISPATCH_TOKEN)).map((r) => r.version);
+    catalogs.set(env, { values, until: now() + 300 });
+    return values;
+  } catch {
+    // Keep existing downloads and approvals accessible during a GitHub outage.
+    return [];
+  }
+}
+
+async function choose(env, requested) {
+  const available = await versions(env);
+  requireThat(available.length, 503);
+  const version = requested === undefined ? available[0] : requested;
+  requireThat(available.includes(version), 409);
+  return version;
+}
 
 const hour = 3600,
   day = 24 * hour;
@@ -56,7 +79,7 @@ async function brand(env, row) {
   requireThat((await fingerprint(row.owner, value)) === row.fingerprint, 409);
   return { name: value.name, pixels: value.pixels };
 }
-async function dispatch(env, row) {
+async function dispatch(env, row, version) {
   const job = uuid(),
     time = now();
   const today = time - (time % day);
@@ -79,14 +102,13 @@ async function dispatch(env, row) {
     AND (SELECT count(*) FROM usage WHERE kind='build' AND owner=? AND at>=?)<100
     AND NOT EXISTS(SELECT 1 FROM usage WHERE kind='build' AND owner=? AND at>?)`,
     job,
-
-    release.version,
+    version,
     time,
     time + day,
     row.id,
     row.state,
     time,
-    release.version,
+    version,
     time,
     today,
     month,
@@ -179,10 +201,9 @@ async function runner(req, env, path) {
   const row = await sql(
     env,
     `SELECT r.*,a.proof FROM requests r JOIN approvals a
-    ON a.fingerprint=r.fingerprint AND a.owner=r.owner WHERE job=? AND started>? AND version=?`,
+    ON a.fingerprint=r.fingerprint AND a.owner=r.owner WHERE job=? AND started>?`,
     job,
     now() - hour,
-    release.version,
   ).first();
   requireThat(row, 404);
   if (action === "claim" || action === "check")
@@ -239,7 +260,16 @@ async function runner(req, env, path) {
 }
 // Use a fresh ID so a reviewer with an old tab cannot act on the new artwork.
 // Updating the pending row preserves its review slot, queue position and expiry.
-async function replacePending(env, owner, previous, fp, name, pixels, save) {
+async function replacePending(
+  env,
+  owner,
+  previous,
+  fp,
+  name,
+  pixels,
+  save,
+  version,
+) {
   const pending = await sql(
     env,
     "SELECT 1 FROM requests WHERE id=? AND owner=? AND state='pending' AND expires>?",
@@ -252,13 +282,14 @@ async function replacePending(env, owner, previous, fp, name, pixels, save) {
   await stageBrand(env, id, name, pixels);
   const changed = await sql(
     env,
-    `UPDATE requests SET id=?,fingerprint=?,saved=?
+    `UPDATE requests SET id=?,fingerprint=?,saved=?,version=?
      WHERE id=? AND owner=? AND state='pending' AND expires>?
      AND NOT EXISTS(SELECT 1 FROM approvals WHERE fingerprint IN (requests.fingerprint,?))
      AND EXISTS(SELECT 1 FROM cleanup WHERE object_key=? AND due>unixepoch())`,
     id,
     fp,
     save === true ? 1 : 0,
+    version,
     previous,
     owner,
     now(),
@@ -279,8 +310,16 @@ async function submit(req, env, owner, login) {
   );
   const size = Number(req.headers.get("Content-Length"));
   requireThat(size > 0 && size < 483000, 413);
-  const { name, pixels, save, token, replace } = await req.json();
+  const {
+    name,
+    pixels,
+    save,
+    token,
+    replace,
+    version: requested,
+  } = await req.json();
   const fp = await fingerprint(owner, { name, pixels });
+  const version = await choose(env, requested);
   const approved = await sql(
     env,
     "SELECT 1 FROM approvals WHERE fingerprint=? AND owner=?",
@@ -291,7 +330,7 @@ async function submit(req, env, owner, login) {
     requireThat(typeof replace === "string" && /^[a-f0-9-]{36}$/.test(replace));
     requireThat(!approved, 422);
     await checkChallenge(env, token);
-    return replacePending(env, owner, replace, fp, name, pixels, save);
+    return replacePending(env, owner, replace, fp, name, pixels, save, version);
   }
   if (!approved) await checkChallenge(env, token);
   const existing = await sql(
@@ -300,7 +339,7 @@ async function submit(req, env, owner, login) {
     (state IN ('queued','building') OR download_until>?)`,
     owner,
     fp,
-    release.version,
+    version,
     now(),
   ).first();
   if (existing) return json({ id: existing.id, reused: true });
@@ -320,8 +359,8 @@ async function submit(req, env, owner, login) {
   await stageBrand(env, id, name, pixels);
   const inserted = await sql(
     env,
-    `INSERT INTO requests(id,owner,fingerprint,login,saved,state,created,expires)
-    SELECT ?,?,?,?,?,?,?,? WHERE ${eligible}
+    `INSERT INTO requests(id,owner,fingerprint,login,saved,state,created,expires,version)
+    SELECT ?,?,?,?,?,?,?,?,? WHERE ${eligible}
       AND EXISTS(SELECT 1 FROM cleanup WHERE object_key=? AND due>unixepoch())
       AND ((?='ready') = EXISTS(SELECT 1 FROM approvals WHERE fingerprint=? AND owner=?))`,
     id,
@@ -332,6 +371,7 @@ async function submit(req, env, owner, login) {
     state,
     time,
     time + 7 * day,
+    version,
     ...limits,
     "brands/" + id,
     state,
@@ -342,7 +382,7 @@ async function submit(req, env, owner, login) {
     await discardStage(env, id);
     throw new Response("Request changed", { status: 409 });
   }
-  if (approved && !(await dispatch(env, { id, state, owner })))
+  if (approved && !(await dispatch(env, { id, state, owner }, version)))
     return json({ id, limited: true });
   return json({ id });
 }
@@ -412,7 +452,7 @@ async function route(req, env, ctx) {
     const rows = admin
       ? await sql(
           env,
-          "SELECT id,login,created,saved,state FROM requests WHERE state='pending' AND expires>? ORDER BY created LIMIT 50",
+          "SELECT id,login,created,saved,state,version FROM requests WHERE state='pending' AND expires>? ORDER BY created LIMIT 50",
           now(),
         ).all()
       : await sql(
@@ -431,7 +471,7 @@ async function route(req, env, ctx) {
     return json({
       admin,
       sitekey: admin ? undefined : env.TURNSTILE_SITE_KEY,
-      version: release.version,
+      versions: await versions(env),
       rows: rows.results,
       grants: grants?.results,
     });
@@ -470,7 +510,7 @@ async function route(req, env, ctx) {
     return new Response(obj.body, {
       headers: {
         "Content-Type": "application/msix",
-        "Content-Disposition": 'attachment; filename="gorilla.msix"',
+        "Content-Disposition": `attachment; filename="gorilla-${row.version}.${row.revision}.msix"`,
       },
     });
   }
@@ -500,7 +540,11 @@ async function route(req, env, ctx) {
       now(),
     ).run();
     requireThat(changed.meta.changes, 409);
-    if (!(await dispatch(env, { ...row, state: "ready" })))
+    const available = await versions(env);
+    // Older pending rows predate version selection and requested stable.
+    const version = row.version ?? available[0];
+    if (!available.includes(version)) return json({ needsVersion: true });
+    if (!(await dispatch(env, { ...row, state: "ready" }, version)))
       return json({ limited: true });
   } else if (
     !admin &&
@@ -508,10 +552,11 @@ async function route(req, env, ctx) {
     (["failed", "ready"].includes(row.state) ||
       (row.saved && row.state === "done"))
   ) {
-    if (row.version === release.version && row.download_until > now())
+    const version = await choose(env, (await req.json()).version);
+    if (row.version === version && row.download_until > now())
       return json({ reused: true });
     await brand(env, row);
-    if (!(await dispatch(env, row))) return json({ limited: true });
+    if (!(await dispatch(env, row, version))) return json({ limited: true });
     if (row.download_until) await cleanFiles(env);
   } else requireThat(false, 403);
   return json(true);

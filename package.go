@@ -4,7 +4,6 @@ import (
 	"archive/zip"
 	"bytes"
 	"crypto/sha256"
-	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,15 +19,9 @@ import (
 	"golang.org/x/image/draw"
 )
 
-//go:embed release.json
-var pin []byte
 var release struct{ Version, SHA256 string }
 
-func init() {
-	if json.Unmarshal(pin, &release) != nil || !regexp.MustCompile(`^[0-9]+\.[0-9]+\.0$`).MatchString(release.Version) {
-		panic("invalid release pin")
-	}
-}
+var versionPattern = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+$`)
 
 var names = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 ._()-]{1,48}[A-Za-z0-9)]$`)
 var logos = map[string]image.Point{
@@ -53,6 +46,9 @@ func (b Brand) changes(manifest []byte) (map[string][]byte, error) {
 	}
 	// The exact source package is pinned. Refuse unexpected manifest layouts.
 	m := string(manifest)
+	if !strings.Contains(m, `<Identity Name="133b2116-358b-42fb-8bc8-35009cc5d5af"`) || !strings.Contains(m, `ProcessorArchitecture="x64"`) {
+		return nil, errors.New("unexpected package identity")
+	}
 	for _, pair := range [][2]string{
 		{`Version="` + release.Version + `.0"`, fmt.Sprintf(`Version="%s.%d"`, release.Version, b.Revision)},
 		{"<DisplayName>App Catalog</DisplayName>", "<DisplayName>" + b.Name + "</DisplayName>"},
@@ -156,6 +152,10 @@ func inventory(path, dir string, b *Brand) (hashes, error) {
 	return result, nil
 }
 func trusted(path string) error {
+	pin, err := os.ReadFile("release.json")
+	if err != nil || json.Unmarshal(pin, &release) != nil || !versionPattern.MatchString(release.Version) {
+		return errors.New("invalid release pin")
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return err
