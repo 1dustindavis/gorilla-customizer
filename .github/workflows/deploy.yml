@@ -5,6 +5,10 @@ on:
     secrets:
       CLOUDFLARE_API_TOKEN:
         required: true
+      CLOUDFLARE_ACCOUNT_ID:
+        required: true
+      D1_DATABASE_ID:
+        required: true
 permissions:
   contents: read
 concurrency:
