@@ -670,7 +670,15 @@ test("the 30-request cap is distinct from temporary limits", async (t) => {
   assert.equal(full.status, 429);
   assert.equal(await full.text(), "request-cap");
   assert.equal(files.size, 0);
-  db.exec("DELETE FROM requests WHERE id='0'");
+  // An unsaved download expires before the scheduled cleanup removes its row.
+  db.exec("UPDATE requests SET saved=0, expires=unixepoch()-1 WHERE id='0'");
+  const list = async () => (await (await call("list")).json()).rows;
+  assert.equal((await list()).length, 29);
+  const replacement = await call("submit", input);
+  assert.equal(replacement.status, 200);
+  assert.equal((await list()).length, 30);
+  const { id: next } = await replacement.json();
+  await call(next + "/delete", {});
   assert.equal((await call("submit", input)).status, 200);
 });
 

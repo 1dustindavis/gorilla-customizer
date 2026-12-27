@@ -371,11 +371,12 @@ async function createRequest(
     time = now();
   const state = approved ? "ready" : "pending";
   // Check limits before writing R2 and again atomically at publication.
-  const room = "(SELECT count(*) FROM requests WHERE owner=?)<30";
+  const room = `(SELECT count(*) FROM requests
+    WHERE owner=? AND (expires IS NULL OR expires>?))<30`;
   const review = `(?='ready' OR (
       NOT EXISTS(SELECT 1 FROM requests WHERE owner=? AND state='pending' AND expires>?)
       AND (SELECT count(*) FROM usage WHERE kind='review' AND owner=? AND at>?)<10))`;
-  const limits = [owner, state, owner, time, owner, time - 7 * day];
+  const limits = [owner, time, state, owner, time, owner, time - 7 * day];
   const check = await sql(
     env,
     `SELECT ${room} AS room, ${review} AS allowed`,
