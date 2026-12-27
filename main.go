@@ -13,7 +13,6 @@ import (
 	"image/png"
 	"io"
 	"net/http"
-	"net/url"
 	"os"
 	"regexp"
 	"time"
@@ -39,13 +38,21 @@ func (c Claim) approved(secret string) bool {
 	return err == nil && hmac.Equal(proof, mac.Sum(nil))
 }
 
-func rpc(action string, body io.Reader) error {
-	origin, err := url.Parse(os.Getenv("RUNNER_ORIGIN"))
-	job := os.Getenv("REQUEST_ID")
-	if err != nil || origin.Scheme != "https" || origin.Host == "" || origin.Path != "" || !regexp.MustCompile(`^[a-f0-9-]{36}$`).MatchString(job) {
-		return errors.New("invalid runner configuration")
+// Keep the credential destination in sync with scripts/verify.mjs.
+func runnerURL(origin, job, action string) (string, error) {
+	const worker = "https://gorilla-customizer.1dustindavis.workers.dev"
+	if origin != worker || !regexp.MustCompile(`^[a-f0-9-]{36}$`).MatchString(job) {
+		return "", errors.New("invalid runner configuration")
 	}
-	req, err := http.NewRequest("POST", origin.String()+"/runner/"+job+"/"+action, body)
+	return worker + "/runner/" + job + "/" + action, nil
+}
+
+func rpc(action string, body io.Reader) error {
+	endpoint, err := runnerURL(os.Getenv("RUNNER_ORIGIN"), os.Getenv("REQUEST_ID"), action)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequest("POST", endpoint, body)
 	if err != nil {
 		return err
 	}
