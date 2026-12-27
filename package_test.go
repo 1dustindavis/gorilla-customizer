@@ -10,6 +10,22 @@ import (
 	"testing"
 )
 
+func TestRunnerURL(t *testing.T) {
+	const origin = "https://gorilla-customizer.1dustindavis.workers.dev"
+	const job = "00000000-0000-4000-8000-000000000001"
+	if got, err := runnerURL(origin, job, "claim"); err != nil || got != origin+"/runner/"+job+"/claim" {
+		t.Fatalf("unexpected runner URL %q, error %v", got, err)
+	}
+	for _, other := range []string{"", "https://example.org", origin + "/", origin + "?test", origin + "#test", origin + ":443"} {
+		if _, err := runnerURL(other, job, "claim"); err == nil {
+			t.Errorf("accepted unexpected origin %q", other)
+		}
+	}
+	if _, err := runnerURL(origin, "", "claim"); err == nil {
+		t.Error("accepted empty job ID")
+	}
+}
+
 func sample() Brand {
 	b := Brand{"Example Catalog", make([]byte, side*side*4), 1}
 	for i := range b.Pixels {

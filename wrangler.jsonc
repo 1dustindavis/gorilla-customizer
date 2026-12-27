@@ -1,5 +1,10 @@
 {
   "name": "gorilla-customizer",
+  "observability": {
+    "enabled": true,
+    "logs": { "enabled": true, "invocation_logs": false },
+    "traces": { "enabled": false }
+  },
   "main": "web/worker.js",
   "compatibility_date": "2026-12-01",
   "workers_dev": false,
@@ -31,6 +36,11 @@
   "env": {
     "admin": {
       "name": "gorilla-customizer-admin",
+      "observability": {
+        "enabled": true,
+        "logs": { "enabled": true, "invocation_logs": false },
+        "traces": { "enabled": false }
+      },
       "secrets": { "required": ["APPROVAL_KEY","ADMIN_EMAIL","DISPATCH_TOKEN"] },
       "vars": {
         "ROLE": "admin",

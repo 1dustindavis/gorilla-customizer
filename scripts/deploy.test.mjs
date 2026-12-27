@@ -21,6 +21,13 @@ test("both Workers use the same private stores with separate secrets", () => {
   assert.throws(() => configure(id, "demo", "REPLACE_WITH_SITE_KEY"));
 });
 
+test("both Workers omit request logs and traces", () => {
+  for (const worker of [site, site.env.admin]) {
+    assert.equal(worker.observability.logs.invocation_logs, false);
+    assert.equal(worker.observability.traces.enabled, false);
+  }
+});
+
 test("setup provisions once, preserves unrelated rules and refuses unsafe storage", async () => {
   const calls = [],
     rules = [{ id: "multipart", enabled: true }];

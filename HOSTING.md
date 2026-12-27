@@ -54,7 +54,7 @@ After the first deployment, set up a dedicated [account-owned API token](https:/
 
 1. Choose **Individual Workers** and grant **Editor** only on `gorilla-customizer` and `gorilla-customizer-admin`. Set an expiration and a reminder to rotate it. Leave all other permissions off, including account-wide Workers access, D1, R2, DNS and Access management.
 2. In GitHub, create the `cloudflare` environment. Limit deployments to the `main` branch and optionally require a reviewer if you want deployments to wait for approval. Protect main and review workflow changes. If environment secrets and branch restrictions are unavailable, keep deploying locally.
-3. Add `CLOUDFLARE_API_TOKEN` as a secret **only in that environment**. Copy `CLOUDFLARE_ACCOUNT_ID`, `D1_DATABASE_ID` and `TURNSTILE_SITE_KEY` from `.env.deploy` as environment variables. Keep signing credentials in `production`.
+3. Store `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` and `D1_DATABASE_ID` as secrets **only in that environment**. Keep `TURNSTILE_SITE_KEY` as an environment variable. For existing deployments, copy both IDs into environment secrets before merging the workflow change. Remove the old variables after the first successful deployment. Keep signing credentials in `production`.
 4. If a change needs new SQL migrations, apply them locally **before merging**. Review the migration and run `node scripts/setup.mjs` from the reviewed checkout with your saved database ID. Keep schema changes compatible with the running Workers. CI tests migrations locally and cannot check or migrate live D1.
 
 A push to `main` runs **Test** and calls **Deploy Workers** only after all tests pass. Pull requests and manual runs of **Test** never deploy. To retry without a new commit, select **Actions → Deploy Workers → Run workflow** on `main`. This manual path runs the Node tests and dry run without repeating the Windows install tests.
@@ -85,6 +85,16 @@ UPDATE budget SET daily=250, monthly=1000 WHERE id=1;
 
 Run `UPDATE budget SET enabled=0 WHERE id=1;` to pause dispatch, job claims and the final approval check before signing. Run `UPDATE budget SET enabled=1 WHERE id=1;` after configuring signing and checking Access, or to resume. A job past its final check can still sign. For an emergency stop, disable the workflow, cancel active runs and revoke the Azure role.
 
+## Publishing the repository
+
+- Protect `main`. Require a pull request and the Windows test job. Block force pushes and branch deletion. Limit write access and bypasses. CODEOWNERS requests review but does not enforce it.
+- Restrict both `production` and `cloudflare` to the `main` branch only. Check for duplicate repository secrets. Anyone who can deploy either Worker can change how it handles private data.
+- Give Actions read-only defaults, disable PR creation and approval by Actions, and require approval for all outside collaborators' fork workflows when available.
+- Review past Actions runs, including retries, before switching visibility. Remove old logs that show infrastructure IDs or private data. New masks cannot redact historical logs.
+- Once public, enable private vulnerability reporting, secret scanning, push protection and Dependabot alerts. Check the reporting link in [SECURITY.md](SECURITY.md).
+
+Both Workers keep error logging available with automatic invocation logs and traces disabled. Keep request URLs, headers, account details and branding out of custom logs. Check any separate Cloudflare Access logs and exports as well.
+
 ## GitHub and Azure
 
 Protect main, review changes to the workflows and signing code, and restrict the production environment to main. Keep a required reviewer during rollout. Configure a dedicated Azure identity with the [GitHub OIDC subject](https://docs.github.com/en/actions/reference/security/oidc) for the `production` environment. For this repository the default is `repo:1dustindavis@6790250/gorilla-customizer@1456741806:environment:production`. Grant only the Certificate Profile Signer role on the intended profile. This implementation expects the official Gorilla publisher. Confirm your signing terms before making the service available.
@@ -102,7 +112,7 @@ Keep builds paused and run **Actions → Verify configuration → Run workflow**
 
 - The workflow checks all 11 production settings and the format of the two generated keys. It checks the expected public Worker origin before sending any credentials and never follows redirects.
 - It probes `/runner/<random UUID>/check`. Cloudflare should block anonymous traffic. With the service token alone the Worker should return 403. With both credentials the Worker should return 404 because the job doesn't exist. This lookup works while signing is paused.
-- Azure login uses the build's OIDC identity. The workflow reads the configured profile in resource group `gorilla-signing` and checks that it is active. For other deployments, update the group in `verify.yml` and the expected public origin and regional endpoint in `scripts/verify.mjs`.
+- Azure login uses the build's OIDC identity. The workflow reads the configured profile in resource group `gorilla-signing` and checks that it is active. For other deployments, update the group in `verify.yml` and the public origin in both `main.go` and `scripts/verify.mjs`, the corresponding test fixtures, and the regional endpoint in `scripts/verify.mjs`.
 
 The check never requests a signature or changes a job. It cannot confirm that the approval key matches the admin Worker or that Azure will authorize a signature. Test those with one approved build after verifying access.
 
