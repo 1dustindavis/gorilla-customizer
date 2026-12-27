@@ -92,6 +92,7 @@ async function dispatch(env, row, version) {
     `UPDATE requests SET job=?,version=?,state='queued',started=?,login=NULL,
     expires=CASE WHEN saved=1 THEN NULL ELSE ? END,download_until=NULL
     WHERE id=? AND state=? AND (expires IS NULL OR expires>?)
+    AND (download_until IS NULL OR download_until<=?)
     AND EXISTS(SELECT 1 FROM approvals WHERE fingerprint=requests.fingerprint AND owner=requests.owner)
     AND NOT EXISTS(SELECT 1 FROM requests r WHERE r.fingerprint=requests.fingerprint AND r.version=?
       AND (r.state IN ('queued','building') OR r.download_until>?))
@@ -107,6 +108,7 @@ async function dispatch(env, row, version) {
     time + day,
     row.id,
     row.state,
+    time,
     time,
     version,
     time,
@@ -242,7 +244,7 @@ async function runner(req, env, path) {
     onlyIf: { etagDoesNotMatch: "*" },
   });
   requireThat(put, 409);
-  const until = now() + day;
+  const until = now() + 15 * day;
   const result = await sql(
     env,
     `UPDATE requests SET state='done',download_until=?,expires=CASE WHEN saved=1 THEN NULL ELSE ? END
@@ -333,7 +335,20 @@ async function submit(req, env, owner, login) {
     return replacePending(env, owner, replace, fp, name, pixels, save, version);
   }
   if (!approved) await checkChallenge(env, token);
-  const existing = await sql(
+  return createRequest(env, {
+    owner,
+    login,
+    fp,
+    name,
+    pixels,
+    save,
+    approved,
+    version,
+  });
+}
+
+async function activeBuild(env, owner, fp, version) {
+  return sql(
     env,
     `SELECT id FROM requests WHERE owner=? AND fingerprint=? AND version=? AND
     (state IN ('queued','building') OR download_until>?)`,
@@ -342,26 +357,40 @@ async function submit(req, env, owner, login) {
     version,
     now(),
   ).first();
+}
+
+// Additional releases use normal unsaved requests. Keep the original download,
+// URL, saved artwork and expiration untouched even if the new build fails.
+async function createRequest(
+  env,
+  { owner, login, fp, name, pixels, save, approved, version, source },
+) {
+  const existing = await activeBuild(env, owner, fp, version);
   if (existing) return json({ id: existing.id, reused: true });
   const id = uuid(),
     time = now();
   const state = approved ? "ready" : "pending";
   // Check limits before writing R2 and again atomically at publication.
-  const eligible = `(SELECT count(*) FROM requests WHERE owner=?)<30
-    AND (?='ready' OR (
+  const room = `(SELECT count(*) FROM requests
+    WHERE owner=? AND (expires IS NULL OR expires>?))<30`;
+  const review = `(?='ready' OR (
       NOT EXISTS(SELECT 1 FROM requests WHERE owner=? AND state='pending' AND expires>?)
       AND (SELECT count(*) FROM usage WHERE kind='review' AND owner=? AND at>?)<10))`;
-  const limits = [owner, state, owner, time, owner, time - 7 * day];
-  requireThat(
-    await sql(env, "SELECT 1 WHERE " + eligible, ...limits).first(),
-    429,
-  );
+  const limits = [owner, time, state, owner, time, owner, time - 7 * day];
+  const check = await sql(
+    env,
+    `SELECT ${room} AS room, ${review} AS allowed`,
+    ...limits,
+  ).first();
+  if (!check.room) throw new Response("request-cap", { status: 429 });
+  requireThat(check.allowed, 429);
   await stageBrand(env, id, name, pixels);
   const inserted = await sql(
     env,
     `INSERT INTO requests(id,owner,fingerprint,login,saved,state,created,expires,version)
-    SELECT ?,?,?,?,?,?,?,?,? WHERE ${eligible}
+    SELECT ?,?,?,?,?,?,?,?,? WHERE ${room} AND ${review}
       AND EXISTS(SELECT 1 FROM cleanup WHERE object_key=? AND due>unixepoch())
+      AND (? IS NULL OR EXISTS(SELECT 1 FROM requests WHERE id=? AND owner=? AND fingerprint=? AND saved=1))
       AND ((?='ready') = EXISTS(SELECT 1 FROM approvals WHERE fingerprint=? AND owner=?))`,
     id,
     owner,
@@ -374,6 +403,10 @@ async function submit(req, env, owner, login) {
     version,
     ...limits,
     "brands/" + id,
+    source ?? null,
+    source ?? null,
+    owner,
+    fp,
     state,
     fp,
     owner,
@@ -382,8 +415,22 @@ async function submit(req, env, owner, login) {
     await discardStage(env, id);
     throw new Response("Request changed", { status: 409 });
   }
-  if (approved && !(await dispatch(env, { id, state, owner }, version)))
+  if (approved && !(await dispatch(env, { id, state, owner }, version))) {
+    // A concurrent request may have queued this version after our first lookup.
+    const winner = await activeBuild(env, owner, fp, version);
+    if (source || winner) {
+      // Only discard our own redundant, unqueued copy.
+      await sql(
+        env,
+        "DELETE FROM requests WHERE id=? AND state='ready'",
+        id,
+      ).run();
+      await cleanFiles(env);
+      if (winner) return json({ id: winner.id, reused: true });
+      return json({ limited: true });
+    }
     return json({ id, limited: true });
+  }
   return json({ id });
 }
 function loginPage(error) {
@@ -424,7 +471,10 @@ async function route(req, env, ctx) {
     const email = (await ctx.access?.getIdentity())?.email?.toLowerCase();
     requireThat(email && email === env.ADMIN_EMAIL?.toLowerCase(), 403);
   } else {
-    if (["/login", "/callback", "/submit"].includes(path)) {
+    if (
+      ["/login", "/callback", "/submit"].includes(path) ||
+      path.endsWith("/build")
+    ) {
       const { success } = await env.BURST.limit({
         key: req.headers.get("CF-Connecting-IP") || "unknown",
       });
@@ -457,7 +507,7 @@ async function route(req, env, ctx) {
         ).all()
       : await sql(
           env,
-          `SELECT id,created,saved,state,version,revision,download_until FROM requests
+          `SELECT id,created,saved,state,version,revision,download_until,fingerprint FROM requests
         WHERE owner=? AND (expires IS NULL OR expires>?) ORDER BY created DESC`,
           owner,
           now(),
@@ -472,7 +522,26 @@ async function route(req, env, ctx) {
       admin,
       sitekey: admin ? undefined : env.TURNSTILE_SITE_KEY,
       versions: await versions(env),
-      rows: rows.results,
+      rows: admin
+        ? rows.results
+        : rows.results.map(({ fingerprint, ...row }) => {
+            const matching = rows.results.filter(
+              (r) => r.fingerprint === fingerprint,
+            );
+            const activeVersions = matching
+              .filter(
+                (r) =>
+                  ["queued", "building"].includes(r.state) ||
+                  r.download_until > now(),
+              )
+              .map((r) => r.version);
+            // An unsaved completed request no longer has its own source artwork.
+            const previewId =
+              !row.saved && row.state === "done"
+                ? matching.find((r) => r.saved)?.id
+                : row.id;
+            return { ...row, activeVersions, previewId };
+          }),
       grants: grants?.results,
     });
   }
@@ -564,10 +633,24 @@ async function route(req, env, ctx) {
       (row.saved && row.state === "done"))
   ) {
     const version = await choose(env, (await req.json()).version);
-    if (row.version === version && row.download_until > now())
-      return json({ reused: true });
-    await brand(env, row);
-    if (!(await dispatch(env, row, version))) return json({ limited: true });
+    const artwork = await brand(env, row);
+    if (row.download_until > now())
+      return createRequest(env, {
+        owner,
+        fp: row.fingerprint,
+        ...artwork,
+        approved: true,
+        version,
+        source: id,
+      });
+    const existing = await activeBuild(env, owner, row.fingerprint, version);
+    if (existing) return json({ id: existing.id, reused: true });
+    if (!(await dispatch(env, row, version))) {
+      const winner = await activeBuild(env, owner, row.fingerprint, version);
+      return winner
+        ? json({ id: winner.id, reused: true })
+        : json({ limited: true });
+    }
     if (row.download_until) await cleanFiles(env);
   } else requireThat(false, 403);
   return json(true);

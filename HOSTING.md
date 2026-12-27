@@ -14,7 +14,9 @@ npx wrangler login
 node scripts/setup.mjs
 ```
 
-Setup uses your Wrangler session, prints your subdomain and gives you a `D1_DATABASE_ID` line to add to `.env.deploy`. It creates or reuses the dedicated database and bucket named `gorilla-customizer`, checks bucket privacy, adds a two-day expiration rule for `packages/` and runs pending migrations. Keep the ID after setup. With that ID set, a rerun stops if storage goes missing or the database changes. New databases start with signing paused.
+Setup uses your Wrangler session, prints your subdomain and gives you a `D1_DATABASE_ID` line to add to `.env.deploy`. It creates or reuses the dedicated database and bucket named `gorilla-customizer`, checks bucket privacy, adds a 16-day expiration rule for `packages/` and runs pending migrations. Keep the ID after setup. With that ID set, a rerun stops if storage goes missing or the database changes. New databases start with signing paused.
+
+**Existing deployments** Before deploying 15-day downloads, change the `expire-packages` lifecycle rule in the private `gorilla-customizer` R2 bucket from 2 to 16 days. Keep the `packages/` prefix. GitHub deploys the Workers without permission to change bucket settings. Existing download deadlines stay unchanged.
 
 Setup and local deployments ask before applying any pending migrations to the displayed database. Check the ID and answer `y` to continue. Declining stops the script before migration or publication. Storage created during setup stays in place for the next run.
 
@@ -71,7 +73,7 @@ Run `node scripts/deploy.mjs --dry-run` to apply migrations locally and bundle b
 
 ## Abuse controls
 
-The user Worker limits bursts across `/login`, `/callback` and `/submit` to 12 requests per IP per 10 seconds per Cloudflare location. On workers.dev, use the built-in limiter and Turnstile. Check the Cloudflare upload limit against the signed package size before each release.
+The user Worker limits bursts across `/login`, `/callback`, `/submit` and build requests to 12 requests per IP per 10 seconds per Cloudflare location. On workers.dev, use the built-in limiter and Turnstile. Check the Cloudflare upload limit against the signed package size before each release.
 
 Both sites share a D1 budget of **250 queued builds per UTC day and 1,000 per UTC calendar month**. Each queued job counts once, including failures. These limits don’t track Azure billing or other repositories.
 
@@ -121,9 +123,9 @@ See [What we keep](README.md#what-we-keep) for the user-facing timelines. Both W
 
 | Store | Contents and cleanup |
 |---|---|
-| D1 `requests` | Request and job IDs, account ID, branding fingerprint, pending GitHub username, save preference, state, version, revision and timestamps. Rebuilds update the same row. Queued or building jobs time out after an hour. The timeout marks them failed and leaves the existing retention deadline in place. |
+| D1 `requests` | Request and job IDs, account ID, branding fingerprint, pending GitHub username, save preference, state, version, revision and timestamps. A new version built while a download is active uses a separate unsaved request. Expired saved requests can reuse their row. Queued or building jobs time out after an hour. The timeout marks them failed and leaves the existing retention deadline in place. |
 | R2 `brands/` | App name and normalized pixels keyed by request ID. Saved requests lose their expiry when queued. A blanket lifecycle rule here would delete saved branding. |
-| R2 `packages/` | Signed MSIX keyed by job ID. The two-day lifecycle rule is a backstop for orphaned files. The Worker checks the 24-hour download deadline on every request. |
+| R2 `packages/` | Signed MSIX keyed by job ID. The 16-day lifecycle rule is a backstop for orphaned files. The Worker checks the 15-day download deadline on every request. |
 | D1 `approvals` | Account ID derived by HMAC from the numeric GitHub ID, branding fingerprint, HMAC proof and approval time. No automatic expiry. Revoke to remove the approval and matching requests. |
 | D1 `cleanup` | R2 object key and next deletion time. Uploads start with a one-hour cleanup deadline. Publishing the artwork clears that entry. Retired files stay listed until R2 confirms deletion. |
 | D1 `usage` | Hashed account ID, event type and time. Deleting a request leaves usage intact. Cleanup removes events after 31 days. |

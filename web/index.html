@@ -200,9 +200,9 @@
     <h1 id="title">Customize App Catalog</h1>
     <div id="notice" role="status"></div>
     <p id="limits" hidden>
-      One pending request at a time. Up to 10 new reviews in seven days, 10
-      builds per UTC day and 100 per UTC month. Editing a pending request keeps
-      its original expiry and uses no extra review slot.
+      Keep up to 30 requests, including downloads. One pending review at a time.
+      Up to 10 new reviews in 7 days, 10 builds per UTC day and 100 per UTC month.
+      Edits keep the original review slot and expiry.
     </p>
     <form hidden id="request">
       <div>
@@ -243,7 +243,7 @@
           If you opt in, we keep your app name and icon after the build until
           you delete the request or an admin revokes approval. Otherwise we
           delete the source copy after a successful build. The package contains
-          both and is available for 24 hours.
+          both and is available for 15 days. Each build has its own download.
         </small>
         <div id="challenge"></div>
         <p>
@@ -282,7 +282,9 @@
           <strong>Builds.</strong> Pending requests and requests that never
           enter the queue expire 7 days after submission. If an unsaved build
           fails, you can retry for 24 hours from when it entered the queue.
-          Saved requests stay available after a failed build.
+          Saved requests stay available after a failed build. Building another
+          release keeps your existing downloads. Each additional build gets a
+          separate request and expires 15 days after upload.
         </p>
         <p>
           <strong>Deletion.</strong> Delete removes the request, saved files and
@@ -494,6 +496,10 @@
         throw Error(
           "This branding is already approved. Cancel the edit and submit it separately.",
         );
+      if (res.status === 429 && (await res.text()) === "request-cap")
+        throw Error(
+          "You have 30 requests. Delete one or wait for one to expire.",
+        );
       if (!res.ok)
         throw Error(
           res.status === 429
@@ -596,14 +602,18 @@
           "p",
           admin ? "No pending requests." : "Your requests will appear here.",
         );
+      const previews = new Map();
       for (const row of rows) {
         const card = add(list, "article"),
           base = "/" + row.id + "/";
         const details = add(card, "div");
         let fp;
-        if (admin || row.saved || row.state !== "done") {
+        if (admin || row.previewId || row.saved || row.state !== "done") {
           try {
-            const b = await api(base + "preview");
+            const previewId = row.previewId || row.id;
+            if (!previews.has(previewId))
+              previews.set(previewId, await api("/" + previewId + "/preview"));
+            const b = previews.get(previewId);
             const bytes = Uint8ClampedArray.from(atob(b.pixels), (c) =>
               c.charCodeAt(0),
             );
@@ -690,6 +700,12 @@
             const build = row.version + "." + row.revision;
             add(card, "a", "Download MSIX · " + build).href =
               base + "download?version=" + build;
+            add(
+              card,
+              "p",
+              "Available until " +
+                new Date(row.download_until * 1000).toLocaleString(),
+            );
           }
           if (
             ["failed", "ready"].includes(row.state) ||
@@ -698,20 +714,19 @@
             if (!versions.length)
               add(card, "p", "Releases unavailable. Refresh to retry.");
             versions.forEach((v, i) => {
-              if (available && row.version === v) return;
-              const warnings = [];
-              if (i)
-                warnings.push(
-                  "Prereleases are for testing. Returning to stable may require uninstalling Gorilla.",
-                );
-              if (available)
-                warnings.push("This replaces your current download.");
+              if (
+                row.activeVersions?.includes(v) ||
+                (available && row.version === v)
+              )
+                return;
               action(
                 card,
                 "Build " + labels[i],
                 base + "build",
                 null,
-                warnings.length ? warnings.join(" ") + " Continue?" : null,
+                i
+                  ? "Prereleases are for testing. Returning to stable may require uninstalling Gorilla. Continue?"
+                  : null,
                 v,
               );
             });
@@ -721,7 +736,7 @@
             "Delete",
             base + "delete",
             null,
-            "Delete this request, saved artwork and download?",
+            "Delete this request and its files? Other requests and their downloads will stay available.",
           );
         }
       }

@@ -14,13 +14,13 @@ Cloudflare Turnstile checks new submissions. An administrator reviews new brandi
 
 Use **Edit pending request** to change the name or icon before review. Replacing it keeps your place in the queue and the original expiration date without using another review slot. Once approved, a different name or icon needs a new review.
 
-You can have one pending request and start 10 reviews in any seven days. Deleting a request doesn’t reset the limit. You can start 10 builds per UTC day and 100 per UTC calendar month, at least a minute apart. Your account shares a service-wide budget with other users. If capacity runs out, you can retry approved branding later.
+You can have one pending request and start 10 reviews in any seven days. Deleting a request doesn’t reset the limit. You can start 10 builds per UTC day and 100 per UTC calendar month, at least a minute apart. You can keep up to 30 requests at a time, including downloads. Your account shares a service-wide budget with other users. If capacity runs out, you can retry approved branding later.
 
-**Waiting for approval** means an admin still needs to review your branding. **Approved** means you can reuse it for either release. If your chosen version is superseded before the build starts, choose a current version on the approved request. Building again on the same request replaces its download.
+**Waiting for approval** means an admin still needs to review your branding. **Approved** means you can reuse it for either release. If your chosen version is superseded before the build starts, choose a current version on the approved request. Building a different version keeps your existing download. Each additional build appears as a separate request with its own expiration date. Only one copy of your branding needs to be saved.
 
 Submitting the same branding for the same release again while it’s building or available for download reuses that request and its original save preference.
 
-Use **Refresh** to check progress. Download the signed package within 24 hours. Delete a request to remove its saved branding and download. The administrator can revoke the approval separately.
+Use **Refresh** to check progress. Download the signed package within 15 days. Delete a request to remove its saved branding and download. The administrator can revoke the approval separately.
 
 ## What we keep
 
@@ -34,11 +34,11 @@ Your browser sends the app name and 300×300 icon pixels to Cloudflare. The orig
 | Name, icon and request awaiting review or a place in the queue | 7 days from submission, even if you checked **Remember my branding**. |
 | Unsaved name and icon after queuing | Queued for deletion once the package uploads successfully. If the build fails, they expire 24 hours after queuing. A retry restarts that clock. |
 | Saved name, icon and request details after queuing | Until you delete the request or an admin revokes approval, even if the build fails. |
-| Signed package containing the name and icon | Available for 24 hours from upload. Deletion, revocation or a rebuild can end access sooner. Unsaved request details expire with the download. |
+| Signed package containing the name and icon | Available for 15 days from upload. Deletion or revocation can end access sooner. Unsaved request details expire with the download. |
 | Approval fingerprint, account ID derived from your numeric GitHub ID, approval proof and date | Until an admin revokes approval. This lets us recognize the same branding without keeping the artwork. |
 | Review and build timestamps with a hashed account ID | Cleaned up after 31 days, including deleted requests and failed build attempts. |
 
-**Delete** removes that request and its files. To forget the approval too, ask an admin to revoke it. Signing out leaves saved data in place. We can’t recall packages you’ve already downloaded.
+**Delete** removes that request and its files. Other requests and downloads are unaffected. To forget the approval too, ask an admin to revoke it. Signing out leaves saved data in place. We can’t recall packages you’ve already downloaded.
 
 GitHub Actions receives a random job ID and retrieves the approved branding for the build. The runner sees the app name and pixels in plain text. We don’t send your GitHub username to the runner or publish the package as a GitHub artifact. Job IDs, times and status may be public. Avoid confidential branding.
 

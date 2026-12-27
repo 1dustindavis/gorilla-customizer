@@ -134,6 +134,7 @@ export async function storage(
   if (managed.enabled !== false || custom.domains.length)
     throw Error("R2 bucket must be private");
   const ruleName = "expire-packages";
+  const expireDays = 16; // One day beyond the 15-day signed download window.
   const { rules } = await get(path + "/lifecycle");
   for (const r of rules) {
     if (r.id === ruleName) {
@@ -142,9 +143,11 @@ export async function storage(
         !r.enabled ||
         r.conditions.prefix !== "packages/" ||
         condition?.type !== "Age" ||
-        condition.maxAge !== 172800
+        condition.maxAge !== expireDays * 86400
       )
-        throw Error("Check the expire-packages lifecycle rule");
+        throw Error(
+          "Check the expire-packages lifecycle rule (packages/ must expire after 16 days)",
+        );
     } else if (r.enabled && r.deleteObjectsTransition)
       throw Error("Unexpected expiration rule on dedicated bucket");
   }
@@ -159,7 +162,7 @@ export async function storage(
       ruleName,
       "packages/",
       "--expire-days",
-      "2",
+      String(expireDays),
     );
   }
   return db.uuid;

@@ -59,6 +59,11 @@ test("setup provisions once, preserves unrelated rules and refuses unsafe storag
   managed.enabled = true;
   await assert.rejects(storage(get, true, run, id), /private/);
   managed.enabled = false;
+  const condition = rules[1].deleteObjectsTransition.condition;
+  assert.equal(condition.maxAge, 16 * 86400);
+  condition.maxAge = 2 * 86400;
+  await assert.rejects(storage(get, false, run, id), /16 days/);
+  condition.maxAge = 16 * 86400;
   rules[1].conditions.prefix = "";
   await assert.rejects(storage(get, true, run, id), /lifecycle/);
   assert.equal(calls.length, 3);
