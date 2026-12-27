@@ -654,6 +654,26 @@ test("only published, newer Gorilla previews with a matching hashed MSIX are off
   assert.throws(() => selectReleases(stable, [preview]));
 });
 
+test("the 30-request cap is distinct from temporary limits", async (t) => {
+  const { call, db, files } = mock(t);
+  const { id } = await (await call("submit", input)).json();
+  const pending = await call("submit", input);
+  assert.equal(pending.status, 429);
+  assert.notEqual(await pending.text(), "request-cap");
+  const { owner } = db.prepare("SELECT owner FROM requests").get();
+  const add = db.prepare(
+    "INSERT INTO requests(id,owner,fingerprint,saved,state,created) VALUES(?,?,?,1,'done',1)",
+  );
+  for (let i = 0; i < 30; i++) add.run(String(i), owner, String(i));
+  await call(id + "/delete", {});
+  const full = await call("submit", input);
+  assert.equal(full.status, 429);
+  assert.equal(await full.text(), "request-cap");
+  assert.equal(files.size, 0);
+  db.exec("DELETE FROM requests WHERE id='0'");
+  assert.equal((await call("submit", input)).status, 200);
+});
+
 test("stable and prerelease keep independent downloads, ownership and deadlines", async (t) => {
   const { call, admin, jobs, user, db, files } = mock(t);
   const list = async () => (await (await call("list")).json()).rows;
@@ -694,7 +714,22 @@ test("stable and prerelease keep independent downloads, ownership and deadlines"
   assert.equal(files.size, 2);
   db.exec("UPDATE budget SET enabled=1");
   resetLimit();
-  const { id: other } = await preview();
+  // Hold both uploads until both requests have passed the active-build lookup.
+  const gate = Promise.withResolvers();
+  const put = user.FILES.put;
+  let uploads = 0;
+  const staged = t.mock.method(user.FILES, "put", async (...args) => {
+    if (++uploads === 2) gate.resolve();
+    await gate.promise;
+    return put(...args);
+  });
+  const results = await Promise.all([preview(), preview()]);
+  staged.mock.restore();
+  const { id: other } = results.find((r) => !r.reused);
+  assert.deepEqual(results.find((r) => r.reused), { id: other, reused: true });
+  assert.equal(jobs.length, 2);
+  assert.equal((await list()).length, 2);
+  assert.equal(files.size, 3);
   assert.ok(other && other !== id);
   assert.equal((await preview()).reused, true);
   assert.equal((await call(stable)).status, 200);

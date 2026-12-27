@@ -371,20 +371,23 @@ async function createRequest(
     time = now();
   const state = approved ? "ready" : "pending";
   // Check limits before writing R2 and again atomically at publication.
-  const eligible = `(SELECT count(*) FROM requests WHERE owner=?)<30
-    AND (?='ready' OR (
+  const room = "(SELECT count(*) FROM requests WHERE owner=?)<30";
+  const review = `(?='ready' OR (
       NOT EXISTS(SELECT 1 FROM requests WHERE owner=? AND state='pending' AND expires>?)
       AND (SELECT count(*) FROM usage WHERE kind='review' AND owner=? AND at>?)<10))`;
   const limits = [owner, state, owner, time, owner, time - 7 * day];
-  requireThat(
-    await sql(env, "SELECT 1 WHERE " + eligible, ...limits).first(),
-    429,
-  );
+  const check = await sql(
+    env,
+    `SELECT ${room} AS room, ${review} AS allowed`,
+    ...limits,
+  ).first();
+  if (!check.room) throw new Response("request-cap", { status: 429 });
+  requireThat(check.allowed, 429);
   await stageBrand(env, id, name, pixels);
   const inserted = await sql(
     env,
     `INSERT INTO requests(id,owner,fingerprint,login,saved,state,created,expires,version)
-    SELECT ?,?,?,?,?,?,?,?,? WHERE ${eligible}
+    SELECT ?,?,?,?,?,?,?,?,? WHERE ${room} AND ${review}
       AND EXISTS(SELECT 1 FROM cleanup WHERE object_key=? AND due>unixepoch())
       AND (? IS NULL OR EXISTS(SELECT 1 FROM requests WHERE id=? AND owner=? AND fingerprint=? AND saved=1))
       AND ((?='ready') = EXISTS(SELECT 1 FROM approvals WHERE fingerprint=? AND owner=?))`,
@@ -412,14 +415,17 @@ async function createRequest(
     throw new Response("Request changed", { status: 409 });
   }
   if (approved && !(await dispatch(env, { id, state, owner }, version))) {
-    if (source) {
-      // A paused or rate-limited request can be retried from the saved card.
+    // A concurrent request may have queued this version after our first lookup.
+    const winner = await activeBuild(env, owner, fp, version);
+    if (source || winner) {
+      // Only discard our own redundant, unqueued copy.
       await sql(
         env,
         "DELETE FROM requests WHERE id=? AND state='ready'",
         id,
       ).run();
       await cleanFiles(env);
+      if (winner) return json({ id: winner.id, reused: true });
       return json({ limited: true });
     }
     return json({ id, limited: true });
@@ -638,7 +644,12 @@ async function route(req, env, ctx) {
       });
     const existing = await activeBuild(env, owner, row.fingerprint, version);
     if (existing) return json({ id: existing.id, reused: true });
-    if (!(await dispatch(env, row, version))) return json({ limited: true });
+    if (!(await dispatch(env, row, version))) {
+      const winner = await activeBuild(env, owner, row.fingerprint, version);
+      return winner
+        ? json({ id: winner.id, reused: true })
+        : json({ limited: true });
+    }
     if (row.download_until) await cleanFiles(env);
   } else requireThat(false, 403);
   return json(true);
