@@ -54,6 +54,8 @@ Your browser sends the app name and 300×300 icon pixels to Cloudflare. The orig
 
 **Delete** removes that request and its files. Other requests and downloads are unaffected. To forget the approval too, ask an admin to revoke it. Signing out leaves saved data in place. We can’t recall packages you’ve already downloaded.
 
+The admin can receive [Pushover alerts](HOSTING.md#optional-pushover-alerts) when reviews are pending. Pushover gets the notification time, a generic message and the admin dashboard link. We leave out your username, branding and request ID.
+
 GitHub Actions receives a random job ID and retrieves the approved branding for the build. The runner sees the app name and pixels in plain text. We don’t send your GitHub username to the runner or publish the package as a GitHub artifact. Job IDs, times and status are public on GitHub. Avoid confidential branding.
 
 Deletion, revocation and expiration end access first. Interrupted artwork uploads are queued for cleanup after an hour. We keep the file key and retry time until storage confirms deletion. [Scheduled cleanup](HOSTING.md#storage-and-cleanup) removes expired records and files separately. Cloudflare uses your IP for short-term rate limiting and Turnstile checks new branding submissions. The app does not store it in D1 or R2. Provider logs and backups follow their own retention settings.

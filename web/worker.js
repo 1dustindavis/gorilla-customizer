@@ -1,3 +1,4 @@
+import { notifyReviews } from "./notifications.mjs";
 import { identity, oauth, checkChallenge } from "./auth.js";
 import page from "./index.html";
 import { discover } from "./releases.mjs";
@@ -305,7 +306,7 @@ async function replacePending(
   await cleanFiles(env);
   return json({ id, replaced: true });
 }
-async function submit(req, env, owner, login) {
+async function submit(req, env, owner, login, ctx) {
   requireThat(
     req.headers.get("Content-Type")?.split(";")[0] === "application/json",
     415,
@@ -343,6 +344,7 @@ async function submit(req, env, owner, login) {
     pixels,
     save,
     approved,
+    ctx,
     version,
   });
 }
@@ -363,7 +365,7 @@ async function activeBuild(env, owner, fp, version) {
 // URL, saved artwork and expiration untouched even if the new build fails.
 async function createRequest(
   env,
-  { owner, login, fp, name, pixels, save, approved, version, source },
+  { owner, login, fp, name, pixels, save, approved, version, source, ctx },
 ) {
   const existing = await activeBuild(env, owner, fp, version);
   if (existing) return json({ id: existing.id, reused: true });
@@ -415,6 +417,7 @@ async function createRequest(
     await discardStage(env, id);
     throw new Response("Request changed", { status: 409 });
   }
+  if (!approved) ctx.waitUntil(notifyReviews(env));
   if (approved && !(await dispatch(env, { id, state, owner }, version))) {
     // A concurrent request may have queued this version after our first lookup.
     const winner = await activeBuild(env, owner, fp, version);
@@ -546,7 +549,7 @@ async function route(req, env, ctx) {
     });
   }
   if (!admin && post && path === "/submit")
-    return submit(req, env, owner, login);
+    return submit(req, env, owner, login, ctx);
   if (admin && post && /^\/revoke\/[a-f0-9]{64}$/.test(path)) {
     const fp = path.slice(8);
     await sql(env, "DELETE FROM approvals WHERE fingerprint=?", fp).run();
@@ -693,5 +696,6 @@ export default {
   },
   scheduled(_, env, ctx) {
     ctx.waitUntil(sweep(env));
+    ctx.waitUntil(notifyReviews(env));
   },
 };

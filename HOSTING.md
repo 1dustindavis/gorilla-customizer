@@ -136,6 +136,18 @@ The check never requests a signature or changes a job. It cannot confirm that th
 
 Once the checks pass, [enable builds](#abuse-controls) and try an invented brand. Check that the admin sees the expected pixels and GitHub username, a second account cannot download it, the installed package is correct and the Actions logs contain no branding. Repeat with an invalid input. Never enable production debug logging or publish the workspace as an artifact.
 
+## Optional Pushover alerts
+
+1. Apply [0002_review_alerts.sql](migrations/0002_review_alerts.sql) with the [normal migration process](#deploy-updates-from-github) before deploying the update. It adds a single row with two timestamps. Existing requests and approvals are untouched.
+2. [Create a Pushover application](https://pushover.net/apps/build) named Gorilla Customizer. Use its own API token so you can rotate it separately from other alerts.
+3. On the **user Worker** (`gorilla-customizer`), add `PUSHOVER_APP_TOKEN` and `PUSHOVER_USER_KEY` as encrypted secrets. Use the application's API token and your [Pushover user key](https://pushover.net/). Keep both out of GitHub, the initial deployment JSON files and the admin Worker. Leave either unset to disable alerts.
+
+A new pending request starts a background notification. The link opens the admin dashboard through Cloudflare Access. Approvals still happen there. Edits, retries and builds of approved branding don’t trigger new alerts.
+
+The Worker sends at most one alert per ten minutes. The existing ten-minute schedule picks up new requests during the cooldown, retries temporary failures and sends a reminder if reviews are still pending 24 hours after the last successful alert. Already pending requests can trigger an alert when you first enable notifications. A timeout can lead to a duplicate if Pushover accepted the first message. A rejected token or exhausted quota pauses attempts for a day.
+
+To test, submit new sample branding and check the link in the alert. Reject the request after the test to avoid signing. If alerts are missing, check the Worker secrets, scheduled runs, Pushover quota and `SELECT last_sent, next_attempt FROM review_alerts` in D1 (Unix seconds). The dashboard always shows the current queue.
+
 ## Operations
 
 - Review requests on the admin hostname. Both previews show the same submitted pixels against light and dark backgrounds. Record the short approval ID privately if you’ll need to revoke it later. Revocation removes matching saved requests and downloads. It cannot recall downloaded files. Revocation does not block future review requests.
@@ -155,6 +167,7 @@ See [What we keep](README.md#what-we-keep) for the user-facing timelines. Both W
 | R2 `brands/` | App name and normalized pixels keyed by request ID. Saved requests lose their expiry when queued. A blanket lifecycle rule here would delete saved branding. |
 | R2 `packages/` | Signed MSIX keyed by job ID. The 16-day lifecycle rule is a backstop for orphaned files. The Worker checks the 15-day download deadline on every request. |
 | D1 `approvals` | Account ID derived by HMAC from the numeric GitHub ID, branding fingerprint, HMAC proof and approval time. No automatic expiry. Revoke to remove the approval and matching requests. |
+| D1 `review_alerts` | The last accepted notification time and earliest next attempt, shared across the queue. Overwritten in place. No request IDs or branding. |
 | D1 `cleanup` | R2 object key and next deletion time. Uploads start with a one-hour cleanup deadline. Publishing the artwork clears that entry. Retired files stay listed until R2 confirms deletion. |
 | D1 `usage` | Hashed account ID, event type and time. Deleting a request leaves usage intact. Cleanup removes events after 31 days. |
 | D1 `revisions` and `budget` | Last allocated revision per Gorilla version and global limits. Keep indefinitely to prevent version reuse. Contains no account or branding data. |
