@@ -1,6 +1,16 @@
-# Hosting
+# Hosting Gorilla Customizer
 
-The two Workers share a private R2 bucket and a D1 database. The user site handles submissions and downloads. The admin site approves branding. Create the Workers locally once. After setup, pushes to `main` deploy both Workers when Windows CI passes. Storage changes and the Windows signing job have separate credentials.
+For a signed MSIX, [use the hosted customizer](https://gorilla-customizer.1dustindavis.workers.dev/). You can also [build an unsigned package locally](README.md#build-locally) without running the service.
+
+The public Worker handles requests and downloads. Admins review branding on the second Worker. They share private R2 storage and a D1 database.
+
+| Task | Where it runs |
+|---|---|
+| [Publish Worker changes](#deploy-updates-from-github) | **Test** on `main` calls **Deploy Workers** after Windows CI passes. The `cloudflare` environment can update the two Workers. Apply database migrations locally first. |
+| [Build a signed package](#operations) | The Workers dispatch **Customize** for approved branding. The `production` environment authenticates to Azure using OIDC. |
+| [Check production access](#verify-configuration) | Run **Verify configuration** manually on `main` after changing credentials or repository access. It doesn't sign anything. |
+
+For a new installation, start below and keep signing paused until you’ve [verified access](#verify-configuration). For an existing deployment, see [operations](#operations), [pausing builds](#abuse-controls) and [storage cleanup](#storage-and-cleanup).
 
 ## Set up storage once
 
@@ -16,15 +26,15 @@ node scripts/setup.mjs
 
 Setup uses your Wrangler session, prints your subdomain and gives you a `D1_DATABASE_ID` line to add to `.env.deploy`. It creates or reuses the dedicated database and bucket named `gorilla-customizer`, checks bucket privacy, adds a 16-day expiration rule for `packages/` and runs pending migrations. Keep the ID after setup. With that ID set, a rerun stops if storage goes missing or the database changes. New databases start with signing paused.
 
-**Existing deployments** Before deploying 15-day downloads, change the `expire-packages` lifecycle rule in the private `gorilla-customizer` R2 bucket from 2 to 16 days. Keep the `packages/` prefix. GitHub deploys the Workers without permission to change bucket settings. Existing download deadlines stay unchanged.
+The dedicated bucket needs an enabled `expire-packages` rule for the `packages/` prefix only. If an existing rule has the wrong lifetime, correct it in R2 before rerunning setup. GitHub deployments can’t change bucket settings.
 
 Setup and local deployments ask before applying any pending migrations to the displayed database. Check the ID and answer `y` to continue. Declining stops the script before migration or publication. Storage created during setup stays in place for the next run.
 
-Use fresh storage for the first deployment. An empty database created for this setup is fine. If you ran a prototype, drain its jobs first, preserve the last signed revision per release and retire the old data separately. Migrations do not recover abandoned files or transfer approvals.
+Use fresh storage for a new service. If replacing an installation, drain active jobs and preserve the last signed revision per release. Migrations don’t transfer approvals or remove files from old storage.
 
 ## Connect the accounts
 
-Replace `<subdomain>` below with the account prefix from setup. The scripts generate `wrangler.generated.jsonc` from `wrangler.jsonc` using the current account. Keep the template valid JSON. Preview URLs stay off. For a fork, change both repository names and choose a dedicated rate limit namespace.
+Replace `<subdomain>` below with the account prefix from setup. The scripts generate `wrangler.generated.jsonc` from `wrangler.jsonc` using the current account. Keep the template valid JSON. Preview URLs stay off. For a fork, change both `REPOSITORY` values in the template and choose a dedicated rate limit namespace. The [signing checks](#github-and-azure) also refer to this deployment.
 
 1. Use `https://gorilla-customizer.<subdomain>.workers.dev` as the public origin. Register a GitHub OAuth app with this homepage and append `/callback` for the callback URL. Create a managed Turnstile widget restricted to the public hostname. Add `TURNSTILE_SITE_KEY=your-site-key` to `.env.deploy`.
 2. In Cloudflare Access, restrict `gorilla-customizer-admin.<subdomain>.workers.dev` to your admin email. On the public hostname protect only `/runner/*` with a Service Auth policy for a dedicated service token. Leave GitHub sign-in public. Keep builds paused until you verify both policies.
@@ -54,7 +64,7 @@ After the first deployment, set up a dedicated [account-owned API token](https:/
 
 1. Choose **Individual Workers** and grant **Editor** only on `gorilla-customizer` and `gorilla-customizer-admin`. Set an expiration and a reminder to rotate it. Leave all other permissions off, including account-wide Workers access, D1, R2, DNS and Access management.
 2. In GitHub, create the `cloudflare` environment. Limit deployments to the `main` branch and optionally require a reviewer if you want deployments to wait for approval. Protect main and review workflow changes. If environment secrets and branch restrictions are unavailable, keep deploying locally.
-3. Store `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` and `D1_DATABASE_ID` as secrets **only in that environment**. Keep `TURNSTILE_SITE_KEY` as an environment variable. For existing deployments, copy both IDs into environment secrets before merging the workflow change. Remove the old variables after the first successful deployment. Keep signing credentials in `production`.
+3. Store `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` and `D1_DATABASE_ID` as secrets **only in that environment**. Keep `TURNSTILE_SITE_KEY` as an environment variable. Keep signing credentials in `production`.
 4. If a change needs new SQL migrations, apply them locally **before merging**. Review the migration and run `node scripts/setup.mjs` from the reviewed checkout with your saved database ID. Keep schema changes compatible with the running Workers. CI tests migrations locally and cannot check or migrate live D1.
 
 A push to `main` runs **Test** and calls **Deploy Workers** only after all tests pass. Pull requests and manual runs of **Test** never deploy. To retry without a new commit, select **Actions → Deploy Workers → Run workflow** on `main`. This manual path runs the Node tests and dry run without repeating the Windows install tests.
@@ -85,47 +95,55 @@ UPDATE budget SET daily=250, monthly=1000 WHERE id=1;
 
 Run `UPDATE budget SET enabled=0 WHERE id=1;` to pause dispatch, job claims and the final approval check before signing. Run `UPDATE budget SET enabled=1 WHERE id=1;` after configuring signing and checking Access, or to resume. A job past its final check can still sign. For an emergency stop, disable the workflow, cancel active runs and revoke the Azure role.
 
-## Publishing the repository
+## Repository protections
 
-- Protect `main`. Require a pull request and the Windows test job. Block force pushes and branch deletion. Limit write access and bypasses. CODEOWNERS requests review but does not enforce it.
-- Restrict both `production` and `cloudflare` to the `main` branch only. Check for duplicate repository secrets. Anyone who can deploy either Worker can change how it handles private data.
-- Give Actions read-only defaults, disable PR creation and approval by Actions, and require approval for all outside collaborators' fork workflows when available.
-- Review past Actions runs, including retries, before switching visibility. Remove old logs that show infrastructure IDs or private data. New masks cannot redact historical logs.
-- Once public, enable private vulnerability reporting, secret scanning, push protection and Dependabot alerts. Check the reporting link in [SECURITY.md](SECURITY.md).
+- Protect `main` against deletion and force pushes. Require a PR, resolved conversations and the `tests` check from GitHub Actions on an up-to-date branch. Deployment happens after merge, so leave it out of required checks. CODEOWNERS requests review but doesn’t enforce it.
+- Restrict `production` and `cloudflare` to the `main` branch only, with no tags. Store each secret only in its environment. Limit write access and ruleset bypasses.
+- Use read-only Actions defaults, disable PR creation and approval by Actions, require full commit SHAs for actions and require approval for fork workflows from all external contributors.
+- Keep private vulnerability reporting, secret scanning, push protection, Dependabot alerts, security updates and CodeQL enabled. Keep the reporting link in [SECURITY.md](SECURITY.md) current.
+- Treat Actions logs as public. Check both successful and failed runs after workflow changes. Masking changes won’t remove information from older logs.
 
 Both Workers keep error logging available with automatic invocation logs and traces disabled. Keep request URLs, headers, account details and branding out of custom logs. Check any separate Cloudflare Access logs and exports as well.
 
 ## GitHub and Azure
 
-Protect main, review changes to the workflows and signing code, and restrict the production environment to main. Keep a required reviewer during rollout. Configure a dedicated Azure identity with the [GitHub OIDC subject](https://docs.github.com/en/actions/reference/security/oidc) for the `production` environment. For this repository the default is `repo:1dustindavis@6790250/gorilla-customizer@1456741806:environment:production`. Grant only the Certificate Profile Signer role on the intended profile. This implementation expects the official Gorilla publisher. Confirm your signing terms before making the service available.
+Use a dedicated Azure identity for the `production` environment. Match the [GitHub OIDC claims](https://docs.github.com/en/actions/reference/security/oidc) exactly. This repository uses the following values.
 
-In the production environment set the two shared secrets above and the following secrets.
+| Field | Value |
+|---|---|
+| Issuer | `https://token.actions.githubusercontent.com` (no trailing slash) |
+| Subject | `repo:1dustindavis@6790250/gorilla-customizer@1456741806:environment:production` |
+| Audience | `api://AzureADTokenExchange` |
+
+For a fork, use your own repository’s subject. Grant **Artifact Signing Certificate Profile Signer** only on the intended certificate profile. The package checks expect the official Gorilla publisher. Confirm your signing terms before offering builds.
+
+In `production`, set `APPROVAL_KEY` and `RUNNER_TOKEN` to the same values as their respective Workers. Add these nine secrets as well.
 
 - `RUNNER_ORIGIN` is the user site HTTPS origin without a trailing slash.
 - `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET` are the Access service token credentials for `/runner/*` only. They grant no deployment permissions.
-- `AZURE_CLIENT_ID`, `AZURE_TENANT_ID` and `AZURE_SUBSCRIPTION_ID` select the federated identity.
+- `AZURE_CLIENT_ID`, `AZURE_TENANT_ID` and `AZURE_SUBSCRIPTION_ID` identify the app registration and subscription. Use the application (client) ID for login. The service principal object ID is used for role assignment.
 - `ARTIFACT_SIGNING_ENDPOINT`, `ARTIFACT_SIGNING_ACCOUNT` and `ARTIFACT_SIGNING_PROFILE` select the signer.
 
 ### Verify configuration
 
-Keep builds paused and run **Actions → Verify configuration → Run workflow** on `main`. Use it again after rotating credentials. No inputs, local files or extra secrets are needed.
+For initial setup, keep builds paused and run **Actions → Verify configuration → Run workflow** on `main`. Use it again after rotating credentials. No inputs, local files or extra secrets are needed.
 
 - The workflow checks all 11 production settings and the format of the two generated keys. It checks the expected public Worker origin before sending any credentials and never follows redirects.
 - It probes `/runner/<random UUID>/check`. Cloudflare should block anonymous traffic. With the service token alone the Worker should return 403. With both credentials the Worker should return 404 because the job doesn't exist. This lookup works while signing is paused.
 - Azure login uses the build's OIDC identity. The workflow reads the configured profile in resource group `gorilla-signing` and checks that it is active. For other deployments, update the group in `verify.yml` and the public origin in both `main.go` and `scripts/verify.mjs`, the corresponding test fixtures, and the regional endpoint in `scripts/verify.mjs`.
 
-The check never requests a signature or changes a job. It cannot confirm that the approval key matches the admin Worker or that Azure will authorize a signature. Test those with one approved build after verifying access.
+The check never requests a signature or changes a job. It cannot confirm that the approval key matches the admin Worker or that Azure will authorize a signature.
 
-Before accepting submissions, try an invented brand. Check that the admin sees the expected pixels and GitHub username, a second account cannot download it, the installed package is correct and the Actions logs contain no branding. Repeat with an invalid input. Never enable production debug logging or publish the workspace as an artifact.
+Once the checks pass, [enable builds](#abuse-controls) and try an invented brand. Check that the admin sees the expected pixels and GitHub username, a second account cannot download it, the installed package is correct and the Actions logs contain no branding. Repeat with an invalid input. Never enable production debug logging or publish the workspace as an artifact.
 
 ## Operations
 
-- Review requests on the admin hostname. Record the short approval ID privately if you’ll need to revoke it later. Revocation removes matching saved requests and downloads. It cannot recall downloaded files. Revocation does not block future review requests.
-- The runner checks the approval HMAC over the account identifier, name and pixels. It sees the branding in plaintext. Job IDs, timing and status can be public. Masking the name is a fallback. Never submit confidential artwork.
-- See the [account limits](README.md#request-a-build). An abandoned job fails after an hour. Retry from the site. A claimed job ID cannot be reused.
+- Review requests on the admin hostname. Both previews show the same submitted pixels against light and dark backgrounds. Record the short approval ID privately if you’ll need to revoke it later. Revocation removes matching saved requests and downloads. It cannot recall downloaded files. Revocation does not block future review requests.
+- The runner checks the approval HMAC over the account identifier, name and pixels. It sees the branding in plaintext. Job IDs, timing and status are public on GitHub. Masking the name is a fallback. Never submit confidential artwork.
+- See the [account limits](README.md#account-limits). An abandoned job fails after an hour. Retry from the site. A claimed job ID cannot be reused.
 - New Gorilla releases need no customizer PR or deployment. Workers cache the public version choices for five minutes. GitHub’s latest stable release is the default. The most recently published prerelease among the 20 recent releases is offered when newer than stable. Each needs a numeric vX.Y.Z tag and a matching gorilla-X.Y.Z.msix with a SHA-256 digest.
 - After claiming a job the Windows runner independently resolves the exact requested version from the official Gorilla repository. It pins the digest locally for that build, checks the download and publisher signature, and rejects unsupported package layouts. If the selected version has disappeared, retry from the approved request with a current version.
-- Keep the revisions table across deployments. Stop before revision 65536. Disable the production workflow and revoke Azure access to suspend signing.
+- Keep the revisions table across deployments. Each Gorilla version has up to 65,535 revisions. See [abuse controls](#abuse-controls) to pause or stop signing.
 
 ## Storage and cleanup
 

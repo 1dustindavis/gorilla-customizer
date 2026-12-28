@@ -1,26 +1,40 @@
 # Gorilla Customizer
 
-Give [Gorilla’s App Catalog](https://github.com/1dustindavis/gorilla) your own Start menu icon and name. The window title follows the name. Gorilla’s executables, service, execution alias and package family stay the same.
+[**Open Gorilla Customizer**](https://gorilla-customizer.1dustindavis.workers.dev/)
 
-**This replaces your existing Gorilla installation.** You can’t install two brands side by side. A newer official release can restore the original branding. Returning to the same stock release is a downgrade.
+Give [Gorilla’s App Catalog](https://github.com/1dustindavis/gorilla) your own Start menu icon and name. The window title follows the name. The service repackages an official Gorilla release and gives you a signed Windows MSIX.
+
+**Installing the custom package replaces your existing Gorilla installation.** The package identity, executables, service and execution alias stay the same, so two brands can’t be installed side by side. A newer official release can restore the default branding. Going back to the same stock release or switching from a prerelease to an older stable version is a downgrade and may require uninstalling Gorilla first.
 
 ## Request a build
 
-The latest stable Gorilla release is selected by default. If there’s a newer prerelease, you can choose it for testing. Returning to stable may require uninstalling the newer version first.
+1. Sign in with a GitHub account that’s at least 30 days old. The latest stable release is selected by default. If a newer prerelease is available, you can choose it for testing.
+2. Enter a name and choose a square PNG (256–2048 pixels per side, up to 2 MiB). Previews don’t count toward your limits. Use artwork and a name you have permission to use. Avoid confidential branding.
+3. Select **Remember my branding for future releases** if you want to build again without uploading the icon. Click **Submit branding**.
+4. Come back with the same GitHub account to check your request. When it’s ready, click **Download MSIX** next to the version you want. Each download is available for **15 days** from upload.
 
-Sign in with a GitHub account at least 30 days old, enter a name and pick a square PNG (256–2048 pixels, up to 2 MiB). Try as many icons as you like in the preview. Changing the preview or saving its PNG uses no review or build quota. You need permission to use the name and artwork.
+Names can be 3–50 characters. Start with an English letter or digit and end with a letter, digit or closing parenthesis. Spaces, periods, underscores, parentheses and hyphens are allowed inside the name.
 
-Cloudflare Turnstile checks new submissions. An administrator reviews new branding. Once approved, the same account can reuse that exact name and icon. Select **Remember my branding** to build future releases without uploading the icon again. Otherwise you’ll need to resubmit it. Different browsers can resize the same image slightly differently and trigger another review.
+### What happens after submission?
 
-Use **Edit pending request** to change the name or icon before review. Replacing it keeps your place in the queue and the original expiration date without using another review slot. Once approved, a different name or icon needs a new review.
+- **Waiting for approval** means an admin needs to review the name and icon. **Edit pending request** keeps your place and original expiration date without using another review slot.
+- **Approved** means this account can reuse the exact name and icon for either release. The build normally starts automatically. If the release changed or the service hit a limit, choose an available release on the approved request and try again.
+- **Build failed** lets you retry from the request. For unsaved branding, retry within 24 hours of queuing.
+- **Ready to download** shows the full package version and expiration. The first three numbers identify the Gorilla release. The fourth is the custom build revision.
 
-You can have one pending request and start 10 reviews in any seven days. Deleting a request doesn’t reset the limit. You can start 10 builds per UTC day and 100 per UTC calendar month, at least a minute apart. You can keep up to 30 requests at a time, including downloads. Your account shares a service-wide budget with other users. If capacity runs out, you can retry approved branding later.
+The page refreshes automatically during review and builds. You can also select **Refresh**.
 
-**Waiting for approval** means an admin still needs to review your branding. **Approved** means you can reuse it for either release. If your chosen version is superseded before the build starts, choose a current version on the approved request. Building a different version keeps your existing download. Each additional build appears as a separate request with its own expiration date. Only one copy of your branding needs to be saved.
+### Building another version
 
-Submitting the same branding for the same release again while it’s building or available for download reuses that request and its original save preference.
+Use the **Build** button on a saved request, or resubmit the same name and icon if you didn’t save them. Browsers can resize artwork differently. Use **Save preview PNG** before submitting to keep a copy of the exact 300×300 image.
 
-Use **Refresh** to check progress. Download the signed package within 15 days. Delete a request to remove its saved branding and download. The administrator can revoke the approval separately.
+You can keep stable and prerelease downloads at the same time. Building another release leaves an active download and its expiration alone. Requesting the same branding and release while it’s building or available reuses that request and its original save preference.
+
+### Account limits
+
+- One pending review at a time and up to 10 new reviews in any seven days. Deleting a request doesn’t reset this limit.
+- Up to 10 builds per UTC day and 100 per UTC calendar month, at least a minute apart.
+- Up to 30 requests at a time, including downloads. All accounts share a [service-wide build budget](HOSTING.md#abuse-controls).
 
 ## What we keep
 
@@ -40,13 +54,17 @@ Your browser sends the app name and 300×300 icon pixels to Cloudflare. The orig
 
 **Delete** removes that request and its files. Other requests and downloads are unaffected. To forget the approval too, ask an admin to revoke it. Signing out leaves saved data in place. We can’t recall packages you’ve already downloaded.
 
-GitHub Actions receives a random job ID and retrieves the approved branding for the build. The runner sees the app name and pixels in plain text. We don’t send your GitHub username to the runner or publish the package as a GitHub artifact. Job IDs, times and status may be public. Avoid confidential branding.
+GitHub Actions receives a random job ID and retrieves the approved branding for the build. The runner sees the app name and pixels in plain text. We don’t send your GitHub username to the runner or publish the package as a GitHub artifact. Job IDs, times and status are public on GitHub. Avoid confidential branding.
 
-Deletion, revocation and expiration end access first. Interrupted artwork uploads are queued for cleanup after an hour. We keep the file key and retry time until storage confirms deletion. [Scheduled cleanup](HOSTING.md#storage-and-cleanup) removes expired records and files separately. Cloudflare uses your IP for short-term rate limiting. The app does not store it in D1 or R2. Provider logs and backups follow their own retention settings.
+Deletion, revocation and expiration end access first. Interrupted artwork uploads are queued for cleanup after an hour. We keep the file key and retry time until storage confirms deletion. [Scheduled cleanup](HOSTING.md#storage-and-cleanup) removes expired records and files separately. Cloudflare uses your IP for short-term rate limiting and Turnstile checks new branding submissions. The app does not store it in D1 or R2. Provider logs and backups follow their own retention settings.
+
+## What changes in the package?
+
+The [customizer](package.go) replaces five logo images and updates the two display names, description and revision in the manifest. The [build workflow](.github/workflows/build.yml) checks the official download’s SHA-256 and publisher signature, compares the payload before and after signing, and returns the signed package to private storage. Packaging and signing regenerate the block map and signature and can change the content types and code integrity catalog.
 
 ## Build locally
 
-Use Node 24, Go 1.25 or later and a Windows SDK with MakeAppx on your PATH. The first command downloads and verifies the latest stable MSIX and writes its version and digest to a local `release.json`. Use `./scripts/base.ps1 prerelease` for the newer prerelease.
+On Windows, use PowerShell from the repo root with Node.js 24, Go 1.25 or later and the Windows SDK. Put the SDK’s x64 `MakeAppx.exe` on your PATH. Supply your own `icon.png` and choose a unique revision from 1 to 65535 for each distinct package of the same release.
 
 ```powershell
 ./scripts/base.ps1
@@ -54,17 +72,21 @@ Use Node 24, Go 1.25 or later and a Windows SDK with MakeAppx on your PATH. The 
 ./customizer.exe verify --base input.msix --name "Example Center" --icon icon.png --revision 1 --output example.msix
 ```
 
-Local output is unsigned. Use a unique fourth version component for each distinct package. Production allocates revisions automatically. The local verifier checks the pinned input digest and compares the package payload with the expected changes. It skips the block map, content types, signature and code integrity catalog. Check signatures separately with Windows. For a hosted build, click **Save preview PNG** before submitting and use that image to verify the result. The browser and Go can resize the original differently.
+The first command downloads and verifies the latest stable package, writes `input.msix` and `release.json`, and builds `customizer.exe`. Use `./scripts/base.ps1 prerelease` for the newer prerelease. **Local output is unsigned.**
+
+To check a hosted build, use the same base release and run only the `verify` command after setup. Substitute the downloaded MSIX, its fourth version number, the submitted name and the preview PNG. The browser and Go can resize the original differently. Keep the matching `input.msix` and `release.json` if you’ll verify later. Running the setup script again replaces them.
+
+The verifier checks the base digest and compares the expected payload. It skips the block map, content types, signature and code integrity catalog. Check a hosted download’s [signature](scripts/signature.ps1) separately on Windows. For example, run `./scripts/signature.ps1 ./gorilla-2.31.19.2.msix`.
 
 ## Development
 
 ```sh
 go test ./...
-node --test web/worker.test.mjs
+node --test web/worker.test.mjs scripts/deploy.test.mjs
 ```
 
-Use Node 24. Set `TEST_MSIX` to the official package path to include the release comparison. Windows CI also runs the installed app with a disposable certificate. Only run the installation test in a throwaway VM.
+For the package comparison test, run `./scripts/base.ps1` and set `$env:TEST_MSIX = "input.msix"` in PowerShell before running the Go tests. The installation and upgrade test runs on a clean GitHub-hosted Windows runner.
+
+See [Hosting](HOSTING.md) for deployment and signing, [open an issue](https://github.com/1dustindavis/gorilla-customizer/issues/new) for ordinary bugs or [report a security or privacy issue privately](SECURITY.md). Keep personal details and branding out of public issues.
 
 Licensed under [Apache 2.0](LICENSE), like Gorilla.
-
-See [Hosting](HOSTING.md) for access policies, secrets and release updates.
