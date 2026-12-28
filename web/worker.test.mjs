@@ -39,7 +39,11 @@ function release(version, prerelease = false) {
 }
 const { default: worker, sweep } = await import("./worker.js");
 
-function mock(t) {
+function mock(t, push) {
+  const tasks = [];
+  const waitUntil = (task) => tasks.push(task);
+  const drain = () => Promise.all(tasks.splice(0));
+  const origin = push ? "https://gorilla-customizer.demo.workers.dev" : "https://test";
   const db = new DatabaseSync(":memory:");
   const dir = new URL("../migrations/", import.meta.url);
   for (const name of readdirSync(dir)
@@ -89,7 +93,7 @@ function mock(t) {
     ...shared,
     ROLE: "user",
     RUNNER_TOKEN: "t".repeat(32),
-    PUBLIC_ORIGIN: "https://test",
+    PUBLIC_ORIGIN: origin,
     OAUTH_CLIENT_ID: "test",
     OAUTH_CLIENT_SECRET: "secret",
     SESSION_KEY: "s".repeat(32),
@@ -107,6 +111,7 @@ function mock(t) {
   t.mock.method(globalThis, "fetch", async (url, options) => {
     // The pinned Workers compatibility date rejects redirect mode "error".
     assert.equal(options.redirect, "manual");
+    if (url === "https://api.pushover.net/1/messages.json") return push(options);
     if (url.endsWith("/releases/latest"))
       return Response.json(release("2.31.0"));
     if (url.endsWith("/releases?per_page=20")) return Response.json(recent);
@@ -123,7 +128,7 @@ function mock(t) {
       const token = options.body.get("response");
       return Response.json({
         success: token !== "invalid",
-        hostname: token === "wrong" ? "bad" : "test",
+        hostname: token === "wrong" ? "bad" : new URL(origin).hostname,
         action: token === "other" ? "other" : "branding",
       });
     }
@@ -144,22 +149,26 @@ function mock(t) {
       "Content-Type": "application/json",
       Cookie: typeof email === "number" ? session(email) : "",
       "X-Customizer": "1",
-      Origin: "https://test",
+      Origin: origin,
       ...options,
     };
     const data = typeof body === "string" ? body : JSON.stringify(body);
     if (data) headers["Content-Length"] = Buffer.byteLength(data);
     return worker.fetch(
-      new Request("https://test/" + path, {
+      new Request(origin + "/" + path, {
         headers,
         method: data ? "POST" : "GET",
         body: data,
       }),
       email === admin.ADMIN_EMAIL ? admin : user,
-      email ? { access: { getIdentity: () => ({ email }) } } : {},
+      { waitUntil, access: { getIdentity: () => ({ email }) } },
     );
   }
-  return { call, files, db, user, admin, jobs, profile, recent };
+  function tick() {
+    worker.scheduled({}, user, { waitUntil });
+    return drain();
+  }
+  return { call, files, db, user, admin, jobs, profile, recent, drain, tick };
 }
 const input = {
   token: "ok",
@@ -828,4 +837,104 @@ test("prerelease metadata cannot substitute for a failed stable lookup", async (
       : Response.json([release("2.31.18", true)]),
   );
   await assert.rejects(discover(), /lookup failed/);
+});
+
+function alerts(t, send = () => Response.json({ status: 1 })) {
+  const messages = [];
+  const site = mock(t, (options) => {
+    messages.push(options);
+    return send();
+  });
+  site.user.PUSHOVER_APP_TOKEN = "test-app";
+  site.user.PUSHOVER_USER_KEY = "test-user";
+  let time = Date.now();
+  t.mock.method(Date, "now", () => time);
+  return { ...site, messages, advance: (seconds) => (time += seconds * 1000) };
+}
+
+test("Pushover only gets a generic review link after a new pending submission", async (t) => {
+  const { call, drain, messages, advance, admin, tick } = alerts(t);
+  assert.equal((await call("submit", { ...input, token: "invalid" })).status, 403);
+  await drain();
+  assert.equal(messages.length, 0);
+  const { id } = await (await call("submit", input)).json();
+  await drain();
+  assert.equal(messages.length, 1);
+  assert.equal(messages[0].method, "POST");
+  assert.equal(messages[0].redirect, "manual");
+  assert.deepEqual(Object.fromEntries(messages[0].body), {
+    token: "test-app",
+    user: "test-user",
+    title: "Gorilla Customizer",
+    message: "Branding is waiting for your review.",
+    url: "https://gorilla-customizer-admin.demo.workers.dev/",
+    url_title: "Review requests",
+  });
+  advance(700);
+  const edited = { ...input, name: "New Name" };
+  const update = await (await call("submit", { ...edited, replace: id })).json();
+  assert.ok(update.replaced);
+  await tick();
+  const row = await (await call(update.id + "/preview")).json();
+  const approve = await call(update.id + "/approve", {}, admin.ADMIN_EMAIL, {
+    "X-Reviewed": row.fingerprint,
+  });
+  assert.equal(approve.status, 200);
+  assert.equal((await call("submit", { ...edited, version: "2.31.18" })).status, 200);
+  advance(86401);
+  await tick();
+  assert.equal(messages.length, 1);
+});
+
+test("bursts share a cooldown, and reminders stop once reviews expire", async (t) => {
+  const { call, messages, advance, tick, drain } = alerts(t);
+  await call("submit", input);
+  advance(10);
+  await call("submit", input, 43);
+  await drain();
+  assert.equal(messages.length, 1);
+  advance(600);
+  await Promise.all([tick(), tick()]);
+  assert.equal(messages.length, 2);
+  advance(86399);
+  await tick();
+  assert.equal(messages.length, 2);
+  advance(1);
+  await tick();
+  assert.equal(messages.length, 3);
+  advance(7 * 86400);
+  await tick();
+  assert.equal(messages.length, 3);
+});
+
+test("submission succeeds before provider response and cron retries transient errors", async (t) => {
+  const pending = Promise.withResolvers();
+  const { call, messages, advance, tick, drain } = alerts(t, () =>
+    messages.length === 1 ? pending.promise : Response.json({ status: 1 }),
+  );
+  assert.equal((await call("submit", input)).status, 200);
+  pending.resolve(new Response(null, { status: 503 }));
+  await drain();
+  await tick();
+  assert.equal(messages.length, 1);
+  advance(600);
+  await tick();
+  advance(600);
+  await tick();
+  assert.equal(messages.length, 2);
+});
+
+test("missing Pushover settings disable delivery and invalid credentials back off", async (t) => {
+  const { call, user, messages, advance, tick } = alerts(t, () =>
+    Response.json({ status: 0 }, { status: 400 }),
+  );
+  delete user.PUSHOVER_APP_TOKEN;
+  assert.equal((await call("submit", input)).status, 200);
+  await tick();
+  assert.equal(messages.length, 0);
+  user.PUSHOVER_APP_TOKEN = "new-token";
+  await tick();
+  advance(3600);
+  await tick();
+  assert.equal(messages.length, 1);
 });
